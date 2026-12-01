@@ -1,0 +1,310 @@
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  date,
+  index,
+  integer,
+  numeric,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+
+/** 공통 컬럼. 시각은 timestamptz, 업무일자는 date(문자열 모드 "YYYY-MM-DD"). */
+export const timestamps = {
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+};
+
+/** 수량 numeric(14,3) */
+export const qty = (name: string) => numeric(name, { precision: 14, scale: 3 });
+/** 금액 numeric(16,2) */
+export const amount = (name: string) => numeric(name, { precision: 16, scale: 2 });
+
+export const DEPARTMENT_FUNCTIONS = ["sales", "production", "logistics", "admin", "other"] as const;
+export type DepartmentFunction = (typeof DEPARTMENT_FUNCTIONS)[number];
+
+export const ROLES = ["ceo", "manager", "staff", "floor"] as const;
+export type Role = (typeof ROLES)[number];
+
+export const EMPLOYEE_STATUSES = ["active", "on_leave", "resigned"] as const;
+export type EmployeeStatus = (typeof EMPLOYEE_STATUSES)[number];
+
+export const PARTNER_REGIONS = ["domestic", "overseas"] as const;
+export type PartnerRegion = (typeof PARTNER_REGIONS)[number];
+
+export const ITEM_TYPES = ["raw", "sub", "packaging", "semi", "finished"] as const;
+export type ItemType = (typeof ITEM_TYPES)[number];
+
+export const STORAGE_CONDITIONS = ["ambient", "chilled", "frozen"] as const;
+export type StorageCondition = (typeof STORAGE_CONDITIONS)[number];
+
+export const department = pgTable(
+  "department",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    code: text("code").notNull().unique(),
+    name: text("name").notNull(),
+    /** 권한 판정에 쓰는 부서 기능 */
+    function: text("function").$type<DepartmentFunction>().notNull().default("other"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    isActive: boolean("is_active").notNull().default(true),
+    ...timestamps,
+  },
+  (t) => [
+    check(
+      "department_function_check",
+      sql`${t.function} in ('sales','production','logistics','admin','other')`,
+    ),
+  ],
+);
+
+export const employee = pgTable(
+  "employee",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    /** 사번. 로그인 ID 로도 쓴다. */
+    employeeNo: text("employee_no").notNull().unique(),
+    name: text("name").notNull(),
+    departmentId: integer("department_id").references(() => department.id),
+    /** 직급(표시용). 직무는 position. */
+    jobTitle: text("job_title"),
+    status: text("status").$type<EmployeeStatus>().notNull().default("active"),
+    hiredOn: date("hired_on", { mode: "string" }),
+    resignedOn: date("resigned_on", { mode: "string" }),
+    phone: text("phone"),
+    email: text("email"),
+    /** 현장 패드의 작업자 타일에 나오는 직원 */
+    isFieldWorker: boolean("is_field_worker").notNull().default(false),
+    /** 패드 PIN(scrypt). 조회 결과·감사 로그에 내보내지 않는다. */
+    pinHash: text("pin_hash"),
+    pinFailedCount: integer("pin_failed_count").notNull().default(0),
+    pinLockedUntil: timestamp("pin_locked_until", { withTimezone: true }),
+    note: text("note"),
+    ...timestamps,
+  },
+  (t) => [
+    check("employee_status_check", sql`${t.status} in ('active','on_leave','resigned')`),
+    check(
+      "employee_resigned_on_check",
+      sql`${t.status} <> 'resigned' or ${t.resignedOn} is not null`,
+    ),
+    index("employee_department_idx").on(t.departmentId),
+  ],
+);
+
+/** 직무. 업무·정기업무·매뉴얼이 사람이 아니라 여기에 붙는다. */
+export const position = pgTable(
+  "position",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    code: text("code").notNull().unique(),
+    departmentId: integer("department_id")
+      .notNull()
+      .references(() => department.id),
+    name: text("name").notNull(),
+    summary: text("summary"),
+    /** 부서장 직무. 부서당 1개. */
+    isHead: boolean("is_head").notNull().default(false),
+    sortOrder: integer("sort_order").notNull().default(0),
+    isActive: boolean("is_active").notNull().default(true),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("position_head_per_department_uq")
+      .on(t.departmentId)
+      .where(sql`${t.isHead}`),
+    index("position_department_idx").on(t.departmentId),
+  ],
+);
+
+/** 직무 담당자 이력. ended_on 이 비어 있는 행이 현재 담당자(직무당 1명). */
+export const positionAssignment = pgTable(
+  "position_assignment",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    positionId: integer("position_id")
+      .notNull()
+      .references(() => position.id),
+    employeeId: integer("employee_id")
+      .notNull()
+      .references(() => employee.id),
+    startedOn: date("started_on", { mode: "string" }).notNull(),
+    endedOn: date("ended_on", { mode: "string" }),
+    endReason: text("end_reason"),
+    /** 인계 메모(전임자가 작성) */
+    handoverNote: text("handover_note"),
+    /** 인수 확인 시각. 값이 있으면 인계 확정. */
+    handoverConfirmedAt: timestamp("handover_confirmed_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("position_assignment_current_uq")
+      .on(t.positionId)
+      .where(sql`${t.endedOn} is null`),
+    check(
+      "position_assignment_period_check",
+      sql`${t.endedOn} is null or ${t.endedOn} >= ${t.startedOn}`,
+    ),
+    index("position_assignment_employee_idx").on(t.employeeId),
+  ],
+);
+
+export const appUser = pgTable(
+  "app_user",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    /** 로그인 ID. 직원 계정은 사번과 같다. */
+    loginId: text("login_id").notNull().unique(),
+    /** 현장 단말 계정은 직원이 없다. */
+    employeeId: integer("employee_id")
+      .unique()
+      .references(() => employee.id),
+    /** 직원이 없는 계정의 표시 이름 */
+    displayName: text("display_name"),
+    passwordHash: text("password_hash").notNull(),
+    role: text("role").$type<Role>().notNull(),
+    isAdmin: boolean("is_admin").notNull().default(false),
+    isActive: boolean("is_active").notNull().default(true),
+    mustChangePassword: boolean("must_change_password").notNull().default(true),
+    failedLoginCount: integer("failed_login_count").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [check("app_user_role_check", sql`${t.role} in ('ceo','manager','staff','floor')`)],
+);
+
+export const session = pgTable(
+  "session",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    /** 쿠키 토큰의 HMAC-SHA256. 토큰 원문은 저장하지 않는다. */
+    tokenHash: text("token_hash").notNull().unique(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => appUser.id, { onDelete: "cascade" }),
+    /** 패드에서 PIN 으로 선택한 작업자(서브세션) */
+    actingEmployeeId: integer("acting_employee_id").references(() => employee.id),
+    actingStartedAt: timestamp("acting_started_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("session_user_idx").on(t.userId)],
+);
+
+export const partner = pgTable(
+  "partner",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    code: text("code").notNull().unique(),
+    name: text("name").notNull(),
+    region: text("region").$type<PartnerRegion>().notNull().default("domestic"),
+    /** 매출처 */
+    isCustomer: boolean("is_customer").notNull().default(false),
+    /** 매입처 */
+    isSupplier: boolean("is_supplier").notNull().default(false),
+    /** ISO 4217 통화 코드 */
+    currency: text("currency").notNull().default("KRW"),
+    country: text("country"),
+    bizRegNo: text("biz_reg_no"),
+    ceoName: text("ceo_name"),
+    address: text("address"),
+    contactName: text("contact_name"),
+    phone: text("phone"),
+    email: text("email"),
+    /** 회사소개서 "주요 거래처"에 노출 */
+    showInBrochure: boolean("show_in_brochure").notNull().default(false),
+    note: text("note"),
+    isActive: boolean("is_active").notNull().default(true),
+    ...timestamps,
+  },
+  (t) => [
+    check("partner_region_check", sql`${t.region} in ('domestic','overseas')`),
+    check("partner_currency_check", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+  ],
+);
+
+export const item = pgTable(
+  "item",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    code: text("code").notNull().unique(),
+    name: text("name").notNull(),
+    /** 원재료·부재료·포장재·반제품·완제품 */
+    itemType: text("item_type").$type<ItemType>().notNull(),
+    /** 분류(자유 입력). 박스는 포장재의 분류. */
+    category: text("category"),
+    /** 재고 단위(kg, 박스, 개 …). 모든 수량은 이 단위로 저장한다. */
+    unit: text("unit").notNull(),
+    spec: text("spec"),
+    storageCondition: text("storage_condition")
+      .$type<StorageCondition>()
+      .notNull()
+      .default("ambient"),
+    safetyStock: qty("safety_stock").notNull().default("0"),
+    /** 소비기한 기준일수(제조일 + n일). 없으면 소비기한을 자동 계산하지 않는다. */
+    shelfLifeDays: integer("shelf_life_days"),
+    /** 회사소개서 "제품 소개"에 노출 */
+    showInBrochure: boolean("show_in_brochure").notNull().default(false),
+    brochureText: text("brochure_text"),
+    note: text("note"),
+    isActive: boolean("is_active").notNull().default(true),
+    ...timestamps,
+  },
+  (t) => [
+    check(
+      "item_type_check",
+      sql`${t.itemType} in ('raw','sub','packaging','semi','finished')`,
+    ),
+    check(
+      "item_storage_condition_check",
+      sql`${t.storageCondition} in ('ambient','chilled','frozen')`,
+    ),
+    check("item_safety_stock_check", sql`${t.safetyStock} >= 0`),
+    check(
+      "item_shelf_life_days_check",
+      sql`${t.shelfLifeDays} is null or ${t.shelfLifeDays} > 0`,
+    ),
+    index("item_type_idx").on(t.itemType),
+  ],
+);
+
+/** 품목 식별용 바코드(숫자만). LOT 라벨 바코드는 M4 의 lot 에 둔다. */
+export const itemBarcode = pgTable(
+  "item_barcode",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    itemId: integer("item_id")
+      .notNull()
+      .references(() => item.id, { onDelete: "cascade" }),
+    barcode: text("barcode").notNull().unique(),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("item_barcode_digits_check", sql`${t.barcode} ~ '^[0-9]+$'`),
+    index("item_barcode_item_idx").on(t.itemId),
+  ],
+);
+
+/** 창고는 냉장·냉동·상온 구분만 둔다(세부 위치 없음). */
+export const warehouse = pgTable(
+  "warehouse",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    code: text("code").notNull().unique(),
+    name: text("name").notNull(),
+    storageCondition: text("storage_condition").$type<StorageCondition>().notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    ...timestamps,
+  },
+  (t) => [
+    check(
+      "warehouse_storage_condition_check",
+      sql`${t.storageCondition} in ('ambient','chilled','frozen')`,
+    ),
+  ],
+);

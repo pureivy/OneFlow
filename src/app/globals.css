@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+/*
+ * 디자인 토큰. 색은 여기 이름으로만 쓴다(bg-primary, text-muted, border-line …).
+ * 화면은 밝은 테마 하나만 둔다(현장 조명·인쇄물과의 일관성).
+ */
+@theme inline {
+  --font-sans: var(--font-pretendard), "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+
+  --color-canvas: #f4f6f5;
+  --color-surface: #ffffff;
+  --color-subtle: #eef1f0;
+  --color-line: #dde2e0;
+  --color-ink: #17201d;
+  --color-muted: #55615d;
+  --color-faint: #8a9591;
+
+  --color-primary: #0e5c4a;
+  --color-primary-hover: #0a4739;
+  --color-primary-soft: #e3f1ec;
+
+  --color-success: #17693b;
+  --color-success-soft: #e4f3ea;
+  --color-warning: #8a5300;
+  --color-warning-soft: #fdf1dc;
+  --color-danger: #b42b21;
+  --color-danger-hover: #92211a;
+  --color-danger-soft: #fbe9e7;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 0;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* 폰에서 입력 칸에 포커스할 때 화면이 확대되지 않도록 16px 이상 유지 */
+@media (max-width: 639px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

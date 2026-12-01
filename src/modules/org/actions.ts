@@ -1,0 +1,130 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { formToObject, runAction, type ActionResult } from "@/lib/action";
+import { requireActionUser } from "@/lib/auth";
+import { can } from "@/lib/authz";
+import { now } from "@/lib/clock";
+import { withTx } from "@/lib/db";
+import { setActiveSchema } from "@/modules/master/validators";
+import {
+  generateInitialPassword,
+  issueAccount,
+  resetPassword,
+  resignEmployee,
+  saveDepartment,
+  saveEmployee,
+  setDepartmentActive,
+  setEmployeePin,
+  updateAccount,
+} from "./service";
+import {
+  departmentSchema,
+  employeeSchema,
+  issueAccountSchema,
+  pinSchema,
+  resetPasswordSchema,
+  resignSchema,
+  updateAccountSchema,
+} from "./validators";
+
+/** 발급·재설정 직후 화면에 한 번만 보여 줄 임시 비밀번호 */
+export type IssuedPassword = { loginId: string; initialPassword: string };
+
+export async function saveDepartmentAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("master.edit");
+    const input = departmentSchema.parse(formToObject(formData));
+    const at = await now();
+    await withTx((tx) => saveDepartment(tx, { actor: user, input, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: "부서를 저장했습니다." };
+  });
+}
+
+export async function setDepartmentActiveAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("master.edit");
+    const input = setActiveSchema.parse(formToObject(formData));
+    const at = await now();
+    await withTx((tx) => setDepartmentActive(tx, { actor: user, ...input, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: input.isActive ? "다시 사용하도록 바꿨습니다." : "사용 중지했습니다." };
+  });
+}
+
+export async function saveEmployeeAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("master.edit");
+    const input = employeeSchema.parse(formToObject(formData));
+    const at = await now();
+    await withTx((tx) => saveEmployee(tx, { actor: user, input, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: "직원을 저장했습니다." };
+  });
+}
+
+export async function resignEmployeeAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("master.edit");
+    const input = resignSchema.parse(formToObject(formData));
+    const at = await now();
+    // 계정이 있는 직원의 퇴사는 계정을 끄는 일이라 user.manage 가 더 필요하다(service 가 대상을 보고 판단한다).
+    const canManageUsers = can(user, "user.manage");
+    await withTx((tx) => resignEmployee(tx, { actor: user, canManageUsers, ...input, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: "퇴사 처리했습니다." };
+  });
+}
+
+export async function setEmployeePinAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("master.edit");
+    const input = pinSchema.parse(formToObject(formData));
+    const at = await now();
+    await withTx((tx) => setEmployeePin(tx, { actor: user, ...input, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: "PIN을 설정했습니다." };
+  });
+}
+
+export async function issueAccountAction(
+  _prev: ActionResult<IssuedPassword> | null,
+  formData: FormData,
+): Promise<ActionResult<IssuedPassword>> {
+  return runAction<IssuedPassword>(async () => {
+    const user = await requireActionUser("user.manage");
+    const input = issueAccountSchema.parse(formToObject(formData));
+    const at = await now();
+    const initialPassword = generateInitialPassword();
+    const { loginId } = await withTx((tx) => issueAccount(tx, { actor: user, ...input, password: initialPassword, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: "계정을 발급했습니다.", data: { loginId, initialPassword } };
+  });
+}
+
+export async function updateAccountAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("user.manage");
+    const input = updateAccountSchema.parse(formToObject(formData));
+    const at = await now();
+    await withTx((tx) => updateAccount(tx, { actor: user, input, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: "계정을 저장했습니다." };
+  });
+}
+
+export async function resetPasswordAction(
+  _prev: ActionResult<IssuedPassword> | null,
+  formData: FormData,
+): Promise<ActionResult<IssuedPassword>> {
+  return runAction<IssuedPassword>(async () => {
+    const user = await requireActionUser("user.manage");
+    const input = resetPasswordSchema.parse(formToObject(formData));
+    const at = await now();
+    const initialPassword = generateInitialPassword();
+    const { loginId } = await withTx((tx) => resetPassword(tx, { actor: user, userId: input.userId, password: initialPassword, now: at }));
+    revalidatePath("/master");
+    return { ok: true, message: "비밀번호를 재설정했습니다.", data: { loginId, initialPassword } };
+  });
+}
