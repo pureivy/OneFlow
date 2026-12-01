@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
-import { and, eq, isNull, ne, or } from "drizzle-orm";
-import { appUser, department, employee, positionAssignment } from "@/db/schema";
+import { and, asc, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { appUser, department, employee, position, positionAssignment } from "@/db/schema";
 import { writeAudit } from "@/lib/audit";
 import { deleteUserSessions, hashSecret } from "@/lib/auth-core";
 import { ForbiddenError } from "@/lib/authz";
@@ -174,18 +174,45 @@ async function assertAnotherUserManagerRemains(tx: Tx, excludingUserId: number):
   }
 }
 
+/** 이 직원의 퇴사 처리가 건드리는 직무: 맡고 있는 직무(열린 배정) + 이 직원이 후임으로 적힌 "작성 중" 인계의 직무. */
+async function positionsTouchedByResignation(tx: Tx, employeeId: number): Promise<number[]> {
+  const rows = await tx
+    .selectDistinct({ positionId: positionAssignment.positionId })
+    .from(positionAssignment)
+    .where(
+      and(
+        isNull(positionAssignment.endedOn),
+        or(eq(positionAssignment.employeeId, employeeId), eq(positionAssignment.handoverToEmployeeId, employeeId)),
+      ),
+    );
+  return rows.map((r) => r.positionId).sort((a, b) => a - b);
+}
+
 /**
  * 퇴사 처리. 한 트랜잭션에서 재직 상태 변경 + 맡은 직무 배정 종료 + 계정 비활성 + 세션 삭제.
  *
  * 로그인 계정이 있는 직원의 퇴사는 그 계정을 끄는 일이므로 계정 관리 권한(user.manage)이 있어야 한다.
  * `canManageUsers` 에는 호출자가 `can(actor, "user.manage")` 결과를 넘긴다. 계정이 없는 직원(현장 작업자 등)은
  * master.edit 만으로 퇴사 처리할 수 있다.
+ *
+ * 퇴사일은 오늘(`today`) 이전만 받는다. 배정을 미래 날짜로 닫으면 "현재 담당자 없음(공석)"인데 그 날까지의 기간이
+ * 이력에 잡혀 있어 새 담당자 지정·인계 확정이 겹침 검사에 걸린다.
+ *
+ * 잠금 순서: **직무(id 오름차순) → 직원 → 계정 → 배정 행.** 인계 작성·확정(position-service.ts)이 직무 행을 먼저 잠그고
+ * 배정 행·직원·계정을 잠그므로, 여기서도 건드릴 직무를 먼저 잠가야 두 흐름이 서로를 기다리지 않는다(교착 방지).
  */
 export async function resignEmployee(
   tx: Tx,
-  args: { actor: Actor; canManageUsers: boolean; employeeId: number; resignedOn: string; now: Date },
+  args: { actor: Actor; canManageUsers: boolean; employeeId: number; resignedOn: string; today: string; now: Date },
 ): Promise<void> {
-  const { actor, canManageUsers, employeeId, resignedOn, now } = args;
+  const { actor, canManageUsers, employeeId, resignedOn, today, now } = args;
+  if (resignedOn > today) throw new UserError("퇴사일은 오늘보다 뒤로 지정할 수 없습니다. 퇴사하는 날 처리해 주세요.");
+
+  const lockedPositionIds = await positionsTouchedByResignation(tx, employeeId);
+  if (lockedPositionIds.length > 0) {
+    await tx.select({ id: position.id }).from(position).where(inArray(position.id, lockedPositionIds)).orderBy(asc(position.id)).for("update");
+  }
+
   const [before] = await tx.select(EMPLOYEE_COLUMNS).from(employee).where(eq(employee.id, employeeId)).for("update").limit(1);
   if (!before) throw new UserError("직원을 찾을 수 없습니다.");
   if (before.status === "resigned") throw new UserError("이미 퇴사 처리된 직원입니다.");
@@ -197,6 +224,13 @@ export async function resignEmployee(
     throw new ForbiddenError("로그인 계정이 있는 직원의 퇴사 처리는 대표 또는 시스템 관리자만 할 수 있습니다.");
   }
   if (account && holdsUserManage(account)) await assertAnotherUserManagerRemains(tx, account.id);
+
+  // 직무를 잠그기 전에 읽은 목록이라, 그 사이 다른 직무에 배정되거나 후임으로 적혔을 수 있다.
+  // 뒤늦게 직무를 더 잠그면 순서(id 오름차순)가 깨지므로 잠그지 않고 다시 하게 한다.
+  const touched = await positionsTouchedByResignation(tx, employeeId);
+  if (touched.some((id) => !lockedPositionIds.includes(id))) {
+    throw new UserError("처리하는 사이 이 직원의 직무 배정이 바뀌었습니다. 다시 시도해 주세요.");
+  }
 
   const open = await tx
     .select({ id: positionAssignment.id, startedOn: positionAssignment.startedOn })
@@ -212,6 +246,13 @@ export async function resignEmployee(
       .set({ endedOn: resignedOn, endReason: "퇴사", updatedAt: now })
       .where(and(eq(positionAssignment.employeeId, employeeId), isNull(positionAssignment.endedOn)));
   }
+
+  // 이 직원이 후임으로 적혀 있는 "작성 중" 인계에서는 후임을 지운다(끝난 이력 행은 실제 인계 기록이라 그대로 둔다).
+  const clearedDrafts = await tx
+    .update(positionAssignment)
+    .set({ handoverToEmployeeId: null, updatedAt: now })
+    .where(and(eq(positionAssignment.handoverToEmployeeId, employeeId), isNull(positionAssignment.endedOn)))
+    .returning({ id: positionAssignment.id });
 
   const [after] = await tx
     .update(employee)
@@ -229,8 +270,34 @@ export async function resignEmployee(
     entityTable: "employee",
     entityId: employeeId,
     before,
-    after: { ...after, endedAssignmentIds: open.map((a) => a.id), accountDeactivated: Boolean(account?.isActive) },
+    after: {
+      ...after,
+      endedAssignmentIds: open.map((a) => a.id),
+      clearedHandoverDraftIds: clearedDrafts.map((a) => a.id),
+      accountDeactivated: Boolean(account?.isActive),
+    },
   });
+}
+
+/**
+ * 퇴사 처리를 되돌린다(잘못 누른 퇴사의 복구·재입사). 재직 상태만 "재직"으로 돌리고 퇴사일을 지운다.
+ * - 퇴사 때 끝난 직무 배정은 되살리지 않는다(그 사이 다른 사람이 맡았을 수 있다). /duties 에서 다시 지정한다.
+ * - 로그인 계정은 비활성인 채로 둔다. 다시 켜는 것은 계정 관리(user.manage)의 updateAccount 로 한다
+ *   (재직으로 돌아온 뒤에는 "퇴사한 직원의 계정" 검사에 걸리지 않는다).
+ */
+export async function reinstateEmployee(tx: Tx, args: { actor: Actor; employeeId: number; now: Date }): Promise<{ hasInactiveAccount: boolean }> {
+  const { actor, employeeId, now } = args;
+  const [before] = await tx.select(EMPLOYEE_COLUMNS).from(employee).where(eq(employee.id, employeeId)).for("update").limit(1);
+  if (!before) throw new UserError("직원을 찾을 수 없습니다.");
+  if (before.status !== "resigned") throw new UserError("퇴사 처리된 직원이 아닙니다.");
+  const [after] = await tx
+    .update(employee)
+    .set({ status: "active", resignedOn: null, updatedAt: now })
+    .where(eq(employee.id, employeeId))
+    .returning(EMPLOYEE_COLUMNS);
+  const [account] = await tx.select({ isActive: appUser.isActive }).from(appUser).where(eq(appUser.employeeId, employeeId)).limit(1);
+  await writeAudit(tx, { actor, action: "reinstate", entityTable: "employee", entityId: employeeId, before, after });
+  return { hasInactiveAccount: account !== undefined && !account.isActive };
 }
 
 /** 현장 작업자의 패드 PIN(숫자 4자리) 설정. 잠금도 함께 푼다. */

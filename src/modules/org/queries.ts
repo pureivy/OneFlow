@@ -2,6 +2,7 @@ import { and, asc, eq, ne, sql, type SQL } from "drizzle-orm";
 import { appUser, department, employee, type EmployeeStatus } from "@/db/schema";
 import { getDb, type DbOrTx } from "@/lib/db";
 import { searchCondition, type ActiveFilter } from "@/modules/master/filters";
+import { listCurrentPositionsByEmployee } from "./position-queries";
 
 /**
  * 부서·직원 마스터 조회(/master). 비밀 컬럼(password_hash, pin_hash)은 select 하지 않는다.
@@ -49,7 +50,7 @@ export async function searchEmployees(filter: EmployeeFilter = {}, db: DbOrTx = 
   else if (status !== "all") conditions.push(eq(employee.status, status));
   if (filter.departmentId) conditions.push(eq(employee.departmentId, filter.departmentId));
 
-  return db
+  const rows = await db
     .select({
       id: employee.id,
       employeeNo: employee.employeeNo,
@@ -76,5 +77,8 @@ export async function searchEmployees(filter: EmployeeFilter = {}, db: DbOrTx = 
     .leftJoin(appUser, eq(appUser.employeeId, employee.id))
     .where(and(...conditions))
     .orderBy(asc(employee.employeeNo));
+  // 지금 맡고 있는 직무(직원 패널의 "담당 직무"와 퇴사 처리 안내에 쓴다)
+  const positions = await listCurrentPositionsByEmployee(db);
+  return rows.map((row) => ({ ...row, positions: positions.get(row.id) ?? [] }));
 }
 export type EmployeeRow = Awaited<ReturnType<typeof searchEmployees>>[number];

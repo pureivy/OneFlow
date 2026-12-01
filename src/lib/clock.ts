@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { appSetting } from "@/db/schema";
+import { parseDate } from "./dates";
 import { getDb } from "./db";
 
 /**
@@ -73,41 +74,9 @@ export function seoulDate(at: Date): string {
   return dateFormat.format(at);
 }
 
-function parseDate(dateStr: string): Date {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) throw new Error(`날짜 형식이 아닙니다: "${dateStr}"`);
-  const d = new Date(`${dateStr}T00:00:00Z`);
-  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== dateStr) {
-    throw new Error(`없는 날짜입니다: "${dateStr}"`);
-  }
-  return d;
-}
-
-export function isDateString(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  try {
-    parseDate(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** 날짜 문자열에 일수를 더한다(음수 가능). */
-export function addDays(dateStr: string, days: number): string {
-  const d = parseDate(dateStr);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-/** b − a (일) */
-export function diffDays(a: string, b: string): number {
-  return Math.round((parseDate(b).getTime() - parseDate(a).getTime()) / 86_400_000);
-}
-
-/** 요일. 0=일 … 6=토 */
-export function dayOfWeek(dateStr: string): number {
-  return parseDate(dateStr).getUTCDay();
-}
+// 날짜 문자열 계산(isDateString, addDays, diffDays, dayOfWeek)의 본체는 DB 를 끌어오지 않는 lib/dates.ts 에 있다.
+// 클라이언트 컴포넌트가 쓰는 파일은 이 파일 대신 lib/dates 를 import 한다.
+export { addDays, dayOfWeek, diffDays, isDateString } from "./dates";
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"] as const;
 

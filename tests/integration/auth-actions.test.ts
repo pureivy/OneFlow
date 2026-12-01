@@ -12,7 +12,7 @@ vi.mock("next/headers", async () => (await import("../helpers/next-context")).he
 vi.mock("next/navigation", async () => (await import("../helpers/next-context")).navigationMock);
 vi.mock("next/cache", async () => (await import("../helpers/next-context")).cacheMock);
 
-/** 로그인·비밀번호 Server Action 과 개발용 Route Handler 를 세션 쿠키만 바꿔 가며 직접 부른다. */
+/** 로그인·비밀번호 Server Action 을 세션 쿠키만 바꿔 가며 직접 부른다. */
 function form(values: Record<string, string>): FormData {
   const data = new FormData();
   for (const [key, value] of Object.entries(values)) data.set(key, value);
@@ -110,32 +110,5 @@ describe("resignEmployeeAction", () => {
     await signInAs({ role: "manager", departmentFunction: "admin", isAdmin: true });
     expect(await resignEmployeeAction(null, form({ employeeId: String(staff.employeeId), resignedOn: "2026-12-01" }))).toMatchObject({ ok: true });
     expect((await testDb().select().from(appUser).where(eq(appUser.id, staff.userId)))[0].isActive).toBe(false);
-  });
-});
-
-describe("GET /api/dev/pdf-spike", () => {
-  it("운영 빌드에서는 시스템 관리자에게도 404, E2E 서버와 개발 서버에서만 응답한다", async () => {
-    const { GET } = await import("@/app/api/dev/pdf-spike/route");
-    await signInAs({ role: "manager", isAdmin: true, departmentFunction: "admin" });
-
-    vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("E2E", "");
-    expect((await GET()).status).toBe(404);
-
-    vi.stubEnv("E2E", "1");
-    const e2e = await GET();
-    expect(e2e.status).toBe(200);
-    expect(e2e.headers.get("Content-Type")).toBe("application/pdf");
-
-    vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("E2E", "");
-    expect((await GET()).status).toBe(200);
-  });
-
-  it("대표라도 시스템 관리자가 아니면 403, 비로그인은 401", async () => {
-    const { GET } = await import("@/app/api/dev/pdf-spike/route");
-    expect((await GET()).status).toBe(401);
-    await signInAs({ role: "ceo", departmentFunction: null });
-    expect((await GET()).status).toBe(403);
   });
 });

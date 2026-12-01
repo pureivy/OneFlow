@@ -8,6 +8,34 @@
       "when": 1796115214881,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796119996811,
+      "tag": "0001_m1_m4_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796120004125,
+      "tag": "0002_stock_ledger_append_only",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796124550439,
+      "tag": "0003_handover_drafted_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796126541822,
+      "tag": "0004_stock_ledger_non_negative",
+      "breakpoints": true
     }
   ]
 }

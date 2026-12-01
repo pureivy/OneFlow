@@ -1,9 +1,11 @@
 import { Client } from "pg";
 import { assertSafeDatabaseUrl } from "@/lib/db-guard";
+import { LANES, laneDatabaseUrl } from "@/lib/lane";
 import { run, TARGETS } from "./_env";
 
 /**
- * oneflow_dev / oneflow_test / oneflow_e2e 가 없으면 만든다.
+ * oneflow_dev / oneflow_test / oneflow_e2e 와 병렬 작업 갈래용 DB 6개
+ * (oneflow_test_a·b·c, oneflow_e2e_a·b·c — lib/lane.ts)가 없으면 만든다. OF_LANE 값과 무관하게 전부 만든다.
  *
  * CREATE DATABASE 는 어떤 DB 에든 접속해 있어야 실행할 수 있다. 이미 있는 oneflow_ DB 가 있으면 거기에 접속해 만든다.
  * 셋 다 없을 때(새 PC 의 첫 실행)는 유지보수 DB(postgres)에 접속해야 하는데, 이 저장소의 스크립트는
@@ -25,11 +27,15 @@ async function tryConnect(url: string): Promise<Client | null> {
 }
 
 run(async () => {
-  const urls = Object.values(TARGETS).map((key) => {
+  const baseUrls = Object.values(TARGETS).map((key) => {
     const url = process.env[key];
     if (!url) throw new Error(`${key} 이 설정되지 않았습니다(.env.local 확인).`);
-    return { url, ...assertSafeDatabaseUrl(url) };
+    return { key, url };
   });
+  const laneUrls = baseUrls
+    .filter(({ key }) => key !== TARGETS.dev)
+    .flatMap(({ url }) => LANES.map((lane) => laneDatabaseUrl(url, lane)));
+  const urls = [...baseUrls.map(({ url }) => url), ...laneUrls].map((url) => ({ url, ...assertSafeDatabaseUrl(url) }));
 
   let admin: Client | null = null;
   for (const { url } of urls) {

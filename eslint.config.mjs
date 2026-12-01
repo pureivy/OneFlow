@@ -9,11 +9,13 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    ".next-e2e-*/**",
     "out/**",
     "build/**",
     "next-env.d.ts",
     // 실행 산출물
     "test-results/**",
+    "test-results-*/**",
     "playwright-report/**",
     "backups/**",
     "storage/**",

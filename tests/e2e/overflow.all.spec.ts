@@ -9,7 +9,7 @@ import {
   seedPin,
 } from "./helpers";
 
-/** 넘침 스모크: 390 / 1024 / 1440 폭에서 가로 스크롤이 생기지 않는다. */
+/** 넘침 스모크: 390 / 1024 / 1280×853(현장 기준) / 1440 폭에서 가로 스크롤이 생기지 않는다. */
 test("/login 과 /dashboard 가 화면 폭을 넘지 않는다", async ({ page }) => {
   await page.goto("/login");
   await expect(page.getByRole("heading", { name: "로그인" })).toBeVisible();

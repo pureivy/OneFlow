@@ -18,12 +18,18 @@ import {
 import { hashSecret } from "@/lib/auth-core";
 import type { Db, Tx } from "@/lib/db";
 import { COMPANY_NAME_KEY, DEFAULT_COMPANY_NAME } from "@/lib/settings";
+import { seedCompany } from "./company";
+import { seedInventory } from "./inventory";
+import { seedWork } from "./work";
 
 /**
  * 기본 시드(멱등). 회사명만 실제 값이고 나머지는 전부 [샘플] 이다.
  * - 자연키(code, employee_no, login_id)로 upsert 한다. 두 번 실행해도 행 수와 내용이 같다.
  * - 비밀번호·PIN 해시는 계정·직원을 처음 만들 때만 쓴다(이미 있으면 덮어쓰지 않는다).
- * - 재고 수량·LOT·BOM 은 M4 에서 넣는다.
+ * - 이 파일은 공용 마스터(부서·직원·계정·직무·거래처·품목·창고)만 넣는다. 모듈별 데이터는 아래 파일이 맡는다(갈래별 구역).
+ *     company.ts   seedCompany   — 회사정보(M1)
+ *     work.ts      seedWork      — 업무분장·매뉴얼(M2 → M3)
+ *     inventory.ts seedInventory — BOM, 기초재고(M4. 기초재고는 M4 갈래가 postMovement 로 채운다)
  */
 export type SeedOptions = {
   /** 샘플 계정 전체의 초기 비밀번호(.env.local 의 SEED_PASSWORD) */
@@ -207,12 +213,14 @@ async function seedInTx(tx: Tx, options: SeedOptions): Promise<void> {
 
     if (e.positionCode) {
       const positionId = positionIds.get(e.positionCode)!;
-      const current = await tx
+      // 담당 이력이 하나도 없는 직무에만 넣는다. 화면에서 공석으로 만들었거나 다른 사람에게 넘긴 직무에
+      // 시드를 다시 돌려도 원래 담당자가 되살아나지 않는다(되살리면 시작일이 지난 이력과 겹친다).
+      const history = await tx
         .select({ id: positionAssignment.id })
         .from(positionAssignment)
-        .where(sql`${positionAssignment.positionId} = ${positionId} and ${positionAssignment.endedOn} is null`)
+        .where(sql`${positionAssignment.positionId} = ${positionId} and ${positionAssignment.assignmentRole} = 'primary'`)
         .limit(1);
-      if (current.length === 0) {
+      if (history.length === 0) {
         await tx.insert(positionAssignment).values({ positionId, employeeId, startedOn: options.startedOn });
       }
     }
@@ -267,6 +275,11 @@ async function seedInTx(tx: Tx, options: SeedOptions): Promise<void> {
       .values(w)
       .onConflictDoUpdate({ target: warehouse.code, set: { name: w.name, storageCondition: w.storageCondition } });
   }
+
+  // ── 모듈별 기본 시드(갈래 구역). 순서: 공용 마스터가 먼저 있어야 한다. ──
+  await seedCompany(tx);
+  await seedWork(tx, options);
+  await seedInventory(tx, options);
 }
 
 export async function seedBase(db: Db, options: SeedOptions): Promise<void> {

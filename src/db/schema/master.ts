@@ -41,6 +41,10 @@ export type ItemType = (typeof ITEM_TYPES)[number];
 export const STORAGE_CONDITIONS = ["ambient", "chilled", "frozen"] as const;
 export type StorageCondition = (typeof STORAGE_CONDITIONS)[number];
 
+/** 직무 배정 구분. primary = 담당자(직무당 현재 1명), backup = 부담당(조회만, 여러 명 가능). */
+export const ASSIGNMENT_ROLES = ["primary", "backup"] as const;
+export type AssignmentRole = (typeof ASSIGNMENT_ROLES)[number];
+
 export const department = pgTable(
   "department",
   {
@@ -120,7 +124,15 @@ export const position = pgTable(
   ],
 );
 
-/** 직무 담당자 이력. ended_on 이 비어 있는 행이 현재 담당자(직무당 1명). */
+/**
+ * 직무 담당자 이력. `assignment_role = 'primary'` 이고 ended_on 이 비어 있는 행이 현재 담당자(직무당 1명).
+ * 현재 담당자 행이 없는 직무가 공석이다(그 직무의 업무는 부서장 → 대표 순으로 보인다).
+ *
+ * 인수인계(2상태: 작성 → 확정)
+ * - 작성: 현재 담당자 행에 handover_note 를 적고, 후임이 정해졌으면 handover_to_employee_id 를 적는다(비우면 공석 예정).
+ * - 확정(즉시 적용): 그 행의 ended_on 을 채우고, 후임이 있으면 새 primary 행을 만든다(인계 메모는 전임자 행에만 남고 새 행에는 적지 않는다).
+ * - 인수 확인: 새 담당자가 확인하면 새 행의 handover_confirmed_at 을 채운다.
+ */
 export const positionAssignment = pgTable(
   "position_assignment",
   {
@@ -131,19 +143,31 @@ export const positionAssignment = pgTable(
     employeeId: integer("employee_id")
       .notNull()
       .references(() => employee.id),
+    assignmentRole: text("assignment_role").$type<AssignmentRole>().notNull().default("primary"),
     startedOn: date("started_on", { mode: "string" }).notNull(),
     endedOn: date("ended_on", { mode: "string" }),
     endReason: text("end_reason"),
-    /** 인계 메모(전임자가 작성) */
+    /**
+     * 이 담당자가 넘겨주며 쓴 인계 메모. 작성 중에도 확정 뒤에도 쓴 사람(전임자)의 행에만 있다.
+     * 후임자가 "받은 인계 메모"는 새 행에 옮겨 적지 않고 전임자 행에서 읽는다.
+     */
     handoverNote: text("handover_note"),
-    /** 인수 확인 시각. 값이 있으면 인계 확정. */
+    /** 인계 작성 단계에서 정한 후임(확정 전). 비어 있으면 후임 미정. 확정 뒤에는 실제 후임(공석이면 비어 있음). */
+    handoverToEmployeeId: integer("handover_to_employee_id").references(() => employee.id),
+    /**
+     * 인계 작성(초안) 시각. 현재 담당자 행에 값이 있으면 "인계 작성 중"이다(메모·후임이 비어 있어도 초안이다).
+     * 작성을 취소하면 비운다. 확정된 행에는 작성했던 시각이 그대로 남고, 작성 없이 바로 확정한 행은 비어 있다.
+     */
+    handoverDraftedAt: timestamp("handover_drafted_at", { withTimezone: true }),
+    /** 인수 확인 시각(후임자 행). 값이 있으면 새 담당자가 인수를 확인했다. */
     handoverConfirmedAt: timestamp("handover_confirmed_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [
     uniqueIndex("position_assignment_current_uq")
       .on(t.positionId)
-      .where(sql`${t.endedOn} is null`),
+      .where(sql`${t.endedOn} is null and ${t.assignmentRole} = 'primary'`),
+    check("position_assignment_role_check", sql`${t.assignmentRole} in ('primary','backup')`),
     check(
       "position_assignment_period_check",
       sql`${t.endedOn} is null or ${t.endedOn} >= ${t.startedOn}`,
@@ -247,7 +271,10 @@ export const item = pgTable(
     safetyStock: qty("safety_stock").notNull().default("0"),
     /** 소비기한 기준일수(제조일 + n일). 없으면 소비기한을 자동 계산하지 않는다. */
     shelfLifeDays: integer("shelf_life_days"),
-    /** 회사소개서 "제품 소개"에 노출 */
+    /**
+     * 회사소개서 "제품 소개"에 노출. 문구는 brochure_text.
+     * 사진은 컬럼이 아니라 attachment(owner_table = 'item', owner_id = item.id, kind = 'brochure_photo')로 둔다.
+     */
     showInBrochure: boolean("show_in_brochure").notNull().default(false),
     brochureText: text("brochure_text"),
     note: text("note"),

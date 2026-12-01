@@ -81,7 +81,17 @@ export const PAGE_MATRIX: Record<string, PageRule> = {
   "/change-password": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "ok" }) },
   "/dashboard": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/master": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  "/company": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M4 재고: inventory.view 는 사무 전원. 현장 단말은 사무 화면 대신 /floor 로 간다.
+  "/inventory": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/settings": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M2 조직·직무: duty.view(사무 전원). 동적 구간의 sample 은 기본 시드의 첫 직무·첫 매뉴얼이다.
+  "/duties": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  "/duties/[id]": { sample: "/duties/1", expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  "/duties/manuals/[id]": { sample: "/duties/manuals/1", expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M3 업무: /today = task.do, /tasks = task.view(둘 다 사무 전원). 보이는 범위(내 직무·부서·전체)는 화면이 역할로 좁힌다.
+  "/today": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  "/tasks": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/floor": { expect: row<PageOutcome>({ anon: "→/login", office: "→/dashboard", floor: "ok" }) },
 };
 
@@ -95,9 +105,11 @@ export type HandlerRule = {
 
 /** 키는 "METHOD /경로" (예: "GET /api/company/profile.pdf") */
 export const HANDLER_MATRIX: Record<string, HandlerRule> = {
-  // 개발용 한글 PDF 확인. 시스템 관리자(is_admin)만. 비로그인은 proxy 가 401 로 막는다.
-  // E2E 서버(E2E=1)에서의 기대값이다. E2E=1 이 아닌 운영 빌드에서는 로그인한 누구에게나 404(tests/integration/auth-actions.test.ts).
-  "GET /api/dev/pdf-spike": { expect: row<number>({ anon: 401, office: 403, floor: 403, "manager:admin": 200 }) },
+  // 회사소개서 PDF: company.view(사무 전원). 확장자가 있어 proxy 를 거치지 않고 핸들러가 401 을 돌려준다.
+  "GET /api/company/profile.pdf": { expect: row<number>({ anon: 401, office: 200, floor: 403 }) },
+  // 첨부 파일 서빙. 표에서는 없는 키로 요청한다(로그인 401 → 첨부 없음 404).
+  // 첨부별 조회 권한(owner_table)과 실제 파일 응답은 tests/integration/company.test.ts 가 확인한다.
+  "GET /api/files/[...key]": { sample: "/api/files/none/00000000-0000-4000-8000-000000000000.png", expect: row<number>({ anon: 401, office: 404, floor: 404 }) },
 };
 
 // ── Server Action ───────────────────────────────────────────────────────────
@@ -113,6 +125,34 @@ const MASTER_EDIT = row<ActionOutcome>({
   "manager:admin(일반)": "pass",
 });
 const USER_MANAGE = row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass" });
+
+/** inventory.opening / inventory.adjust = 대표, 물류·생산·관리 부서장(+시스템 관리자) */
+const STOCK_LEADERS = row<ActionOutcome>({
+  anon: "→/login",
+  office: "forbidden",
+  floor: "forbidden",
+  ceo: "pass",
+  "manager:production": "pass",
+  "manager:logistics": "pass",
+  "manager:admin": "pass",
+  "manager:admin(일반)": "pass",
+});
+
+/** company.edit = 대표, 관리 부서장(+시스템 관리자). 규칙이 master.edit 와 같아 기대값도 같다. */
+const COMPANY_EDIT = MASTER_EDIT;
+
+/** duty.edit / manual.edit 의 진입 권한 = 대표·부서장(부서 무관). "자기 부서만"은 service 가 검사한다(tests/integration/duties.test.ts). */
+const LEADER_ENTRY = row<ActionOutcome>({
+  anon: "→/login",
+  office: "pass",
+  floor: "forbidden",
+  "staff:sales": "forbidden",
+  "staff:production": "forbidden",
+  "staff:logistics": "forbidden",
+  "staff:admin": "forbidden",
+});
+/** handover.write 의 진입 권한 = 사무 전원. "담당자 본인만"은 service 가 검사한다(tests/integration/duties.test.ts). */
+const OFFICE_ENTRY = row<ActionOutcome>({ anon: "→/login", office: "pass", floor: "forbidden" });
 
 /** 키는 "프로젝트 루트 기준 파일 경로#함수 이름" */
 export const ACTION_MATRIX: Record<string, ActionRule> = {
@@ -131,10 +171,56 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   // /master 등록·수정·사용 중지: master.edit = 대표, 관리 부서장(+시스템 관리자)
   "src/modules/company/actions.ts#savePartnerAction": { expect: MASTER_EDIT },
   "src/modules/company/actions.ts#setPartnerActiveAction": { expect: MASTER_EDIT },
+  // M1 회사정보: 기본현황·연혁·인증·특허·전시회·수출 실적 저장·삭제, 로고·인증서 사본·제품 사진 올리기 = company.edit(대표, 관리 부서장, 시스템 관리자)
+  "src/modules/company/actions.ts#saveCompanyProfileAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#saveHistoryAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#saveCertificationAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#saveIntellectualPropertyAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#saveExhibitionAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#saveExportRecordAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#deleteHistoryAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#deleteCertificationAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#deleteIntellectualPropertyAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#deleteExhibitionAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#deleteExportRecordAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#saveBrochureOptionsAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#uploadCompanyLogoAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#removeCompanyLogoAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#uploadCertificateAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#removeCertificateAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#uploadItemPhotoAction": { expect: COMPANY_EDIT },
+  "src/modules/company/actions.ts#removeItemPhotoAction": { expect: COMPANY_EDIT },
   "src/modules/inventory/actions.ts#saveItemAction": { expect: MASTER_EDIT },
   "src/modules/inventory/actions.ts#setItemActiveAction": { expect: MASTER_EDIT },
   "src/modules/inventory/actions.ts#saveWarehouseAction": { expect: MASTER_EDIT },
   "src/modules/inventory/actions.ts#setWarehouseActiveAction": { expect: MASTER_EDIT },
+  // M4 재고. 기초재고·조정·폐기·LOT 상태 = inventory.opening / inventory.adjust(대표, 물류·생산·관리 부서장, 시스템 관리자)
+  "src/modules/inventory/actions.ts#registerOpeningStockAction": { expect: STOCK_LEADERS },
+  "src/modules/inventory/actions.ts#adjustStockAction": { expect: STOCK_LEADERS },
+  "src/modules/inventory/actions.ts#scrapStockAction": { expect: STOCK_LEADERS },
+  "src/modules/inventory/actions.ts#changeLotStatusAction": { expect: STOCK_LEADERS },
+  "src/modules/inventory/actions.ts#transferStockAction": {
+    note: "inventory.edit(물류·생산·관리 부서장·직원). 현장 단말도 이 권한을 갖지만 사무용 액션은 막는다 — 단말의 이동은 PIN 작업자가 필요한 패드 액션(M8)으로만 한다",
+    expect: row<ActionOutcome>({
+      anon: "→/login",
+      office: "pass",
+      floor: "forbidden",
+      "manager:sales": "forbidden",
+      "staff:sales": "forbidden",
+    }),
+  },
+  "src/modules/inventory/actions.ts#saveBomAction": {
+    note: "bom.edit = 대표, 생산·관리 부서장(+시스템 관리자)",
+    expect: row<ActionOutcome>({
+      anon: "→/login",
+      office: "forbidden",
+      floor: "forbidden",
+      ceo: "pass",
+      "manager:production": "pass",
+      "manager:admin": "pass",
+      "manager:admin(일반)": "pass",
+    }),
+  },
   "src/modules/org/actions.ts#saveDepartmentAction": { expect: MASTER_EDIT },
   "src/modules/org/actions.ts#setDepartmentActiveAction": { expect: MASTER_EDIT },
   "src/modules/org/actions.ts#saveEmployeeAction": { expect: MASTER_EDIT },
@@ -157,4 +243,39 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
     note: "PIN 으로 확인된 작업자가 있어야 한다(requireFloorWorker)",
     expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }),
   },
+  // M2 조직·직무: 직무·담당자 지정·인계 확정 = duty.edit, 인계 작성·인수 확인 = handover.write, 업무분장 = duty.edit, 매뉴얼 = manual.edit
+  "src/modules/org/actions.ts#reinstateEmployeeAction": {
+    note: "퇴사 되돌리기(재직으로). 계정 재활성은 updateAccountAction(user.manage)",
+    expect: MASTER_EDIT,
+  },
+  "src/modules/org/position-actions.ts#savePositionAction": { expect: LEADER_ENTRY },
+  "src/modules/org/position-actions.ts#setPositionActiveAction": { expect: LEADER_ENTRY },
+  "src/modules/org/position-actions.ts#assignPositionAction": {
+    note: "부서장 직무는 user.manage 가 더 필요하다(service 가 검사)",
+    expect: LEADER_ENTRY,
+  },
+  "src/modules/org/position-actions.ts#confirmHandoverAction": {
+    note: "부서장 직무는 user.manage 가 더 필요하다(service 가 검사)",
+    expect: LEADER_ENTRY,
+  },
+  "src/modules/org/position-actions.ts#saveHandoverDraftAction": { expect: OFFICE_ENTRY },
+  "src/modules/org/position-actions.ts#cancelHandoverDraftAction": { expect: OFFICE_ENTRY },
+  "src/modules/org/position-actions.ts#acknowledgeHandoverAction": { expect: OFFICE_ENTRY },
+  "src/modules/work/actions.ts#savePositionDutyAction": { expect: LEADER_ENTRY },
+  "src/modules/work/actions.ts#setPositionDutyActiveAction": { expect: LEADER_ENTRY },
+  "src/modules/work/actions.ts#saveManualAction": { expect: LEADER_ENTRY },
+  "src/modules/work/actions.ts#setManualActiveAction": { expect: LEADER_ENTRY },
+  // M3 업무: 내 업무 추가·완료·삭제·업무일지·주간/월간 메모 = task.do(사무 전원), 업무지시·정기업무 템플릿 = task.assign(대표·부서장).
+  // "내가 맡은 직무만"·"자기 부서만"은 service 가 검사한다(tests/integration/tasks.test.ts).
+  "src/modules/work/task-actions.ts#addTaskAction": { expect: OFFICE_ENTRY },
+  "src/modules/work/task-actions.ts#toggleTaskAction": { expect: OFFICE_ENTRY },
+  "src/modules/work/task-actions.ts#deleteTaskAction": { expect: OFFICE_ENTRY },
+  "src/modules/work/task-actions.ts#saveDailyReportAction": { expect: OFFICE_ENTRY },
+  "src/modules/work/task-actions.ts#savePeriodPlanAction": { expect: OFFICE_ENTRY },
+  "src/modules/work/task-actions.ts#createDirectiveAction": { expect: LEADER_ENTRY },
+  "src/modules/work/task-actions.ts#saveRecurringTemplateAction": { expect: LEADER_ENTRY },
+  "src/modules/work/task-actions.ts#setRecurringTemplateActiveAction": { expect: LEADER_ENTRY },
+  // 알림 읽음 처리 = dashboard.view(사무 전원). 자기 알림만 바뀐다(service 가 recipient_user_id 로 좁힌다).
+  "src/modules/notification/actions.ts#markNotificationReadAction": { expect: OFFICE_ENTRY },
+  "src/modules/notification/actions.ts#markAllNotificationsReadAction": { expect: OFFICE_ENTRY },
 };

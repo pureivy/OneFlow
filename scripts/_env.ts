@@ -1,4 +1,5 @@
 import { config } from "dotenv";
+import { currentLane, laneDatabaseUrl } from "@/lib/lane";
 
 /** 스크립트 공용: .env.local 을 읽는다(이미 설정된 환경변수는 덮지 않는다). */
 config({ path: ".env.local", quiet: true });
@@ -11,7 +12,16 @@ export const TARGETS = {
 export type Target = keyof typeof TARGETS;
 
 /**
- * 대상 DB 를 고른다. `--target dev|test|e2e`(기본 dev).
+ * 대상의 접속 URL. test·e2e 는 OF_LANE=a|b|c 면 갈래 DB(oneflow_test_a …)로 바뀐다. dev 는 갈래와 무관하다.
+ */
+export function targetUrl(target: Target): string {
+  const url = process.env[TARGETS[target]];
+  if (!url) throw new Error(`${TARGETS[target]} 이 설정되지 않았습니다(.env.local 확인).`);
+  return target === "dev" ? url : laneDatabaseUrl(url, currentLane());
+}
+
+/**
+ * 대상 DB 를 고른다. `--target dev|test|e2e`(기본 dev). test·e2e 는 OF_LANE 을 따른다.
  * 고른 URL 을 DATABASE_URL 에도 넣어 lib/db 의 getDb() 가 같은 DB 를 보게 한다.
  */
 export function resolveTarget(argv: string[] = process.argv.slice(2)): { target: Target; url: string } {
@@ -22,8 +32,7 @@ export function resolveTarget(argv: string[] = process.argv.slice(2)): { target:
     throw new Error(`--target 은 dev, test, e2e 중 하나여야 합니다(받은 값: ${raw ?? "없음"}).`);
   }
   const target = raw as Target;
-  const url = process.env[TARGETS[target]];
-  if (!url) throw new Error(`${TARGETS[target]} 이 설정되지 않았습니다(.env.local 확인).`);
+  const url = targetUrl(target);
   process.env.DATABASE_URL = url;
   return { target, url };
 }

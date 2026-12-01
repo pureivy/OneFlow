@@ -140,7 +140,7 @@ describe("부서", () => {
     const employeeId = await tx((t) => saveEmployee(t, { actor, input: employeeInput({ departmentId: String(id) }), now: NOW }));
     await expectUserError(tx((t) => setDepartmentActive(t, { actor, id, isActive: false, now: NOW })), /소속 직원이 있는 부서/);
 
-    await tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId, resignedOn: "2026-12-01", now: NOW }));
+    await tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW }));
     await tx((t) => setDepartmentActive(t, { actor, id, isActive: false, now: NOW }));
     await tx((t) => setDepartmentActive(t, { actor, id, isActive: false, now: NOW }));
     expect((await audits("department", id)).map((l) => l.action)).toEqual(["create", "status"]);
@@ -220,16 +220,16 @@ describe("직원", () => {
     const [pos] = await db.insert(position).values({ code: "P90-01", departmentId, name: "[테스트] 품질 담당" }).returning({ id: position.id });
     await db.insert(positionAssignment).values({ positionId: pos.id, employeeId: id, startedOn: "2026-11-10" });
 
-    await expectUserError(tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-10-31", now: NOW })), "퇴사일이 입사일보다 빠릅니다.");
+    await expectUserError(tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-10-31", today: "2026-12-01", now: NOW })), "퇴사일이 입사일보다 빠릅니다.");
     await expectUserError(
-      tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-11-05", now: NOW })),
+      tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-11-05", today: "2026-12-01", now: NOW })),
       "퇴사일이 맡고 있는 직무의 시작일보다 빠릅니다.",
     );
     // 실패한 시도는 아무것도 바꾸지 않는다.
     expect((await db.select().from(employee).where(eq(employee.id, id)))[0].status).toBe("active");
     expect(await getSessionUser(db, token, NOW)).not.toBeNull();
 
-    await tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-12-15", now: LATER }));
+    await tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-12-15", today: "2026-12-15", now: LATER }));
 
     const [row] = await db.select().from(employee).where(eq(employee.id, id));
     expect(row).toMatchObject({ status: "resigned", resignedOn: "2026-12-15" });
@@ -245,7 +245,7 @@ describe("직원", () => {
     expect(logs.at(-1)).toMatchObject({ action: "resign", userId: actor.id });
     expect(logs.at(-1)?.after).toMatchObject({ status: "resigned", accountDeactivated: true });
 
-    await expectUserError(tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-12-16", now: LATER })), "이미 퇴사 처리된 직원입니다.");
+    await expectUserError(tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: id, resignedOn: "2026-12-16", today: "2026-12-16", now: LATER })), "이미 퇴사 처리된 직원입니다.");
     // 일반 수정으로는 재직 상태가 돌아오지 않고, 계정도 다시 켤 수 없다.
     await tx((t) => saveEmployee(t, { actor, input: employeeInput({ id: String(id), departmentId: String(departmentId), status: "active" }), now: LATER }));
     expect((await db.select().from(employee).where(eq(employee.id, id)))[0].status).toBe("resigned");
@@ -265,7 +265,7 @@ describe("직원", () => {
   it("본인은 퇴사 처리할 수 없다", async () => {
     const [self] = await testDb().select({ employeeId: appUser.employeeId }).from(appUser).where(eq(appUser.id, actor.id));
     await expectUserError(
-      tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: self.employeeId!, resignedOn: "2026-12-01", now: NOW })),
+      tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: self.employeeId!, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW })),
       "본인은 퇴사 처리할 수 없습니다.",
     );
   });
@@ -282,7 +282,7 @@ describe("퇴사 처리와 계정 관리 권한", () => {
 
     for (const target of [ceo, sysAdmin, staff]) {
       const error = await tx((t) =>
-        resignEmployee(t, { actor, canManageUsers: false, employeeId: target.employeeId!, resignedOn: "2026-12-01", now: NOW }),
+        resignEmployee(t, { actor, canManageUsers: false, employeeId: target.employeeId!, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW }),
       ).then(
         () => null,
         (e: unknown) => e,
@@ -299,7 +299,7 @@ describe("퇴사 처리와 계정 관리 권한", () => {
 
   it("계정이 없는 직원은 계정 관리 권한 없이도 퇴사 처리할 수 있다", async () => {
     const id = await tx((t) => saveEmployee(t, { actor, input: employeeInput({ isFieldWorker: "on" }), now: NOW }));
-    await tx((t) => resignEmployee(t, { actor, canManageUsers: false, employeeId: id, resignedOn: "2026-12-01", now: NOW }));
+    await tx((t) => resignEmployee(t, { actor, canManageUsers: false, employeeId: id, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW }));
     expect((await testDb().select().from(employee).where(eq(employee.id, id)))[0]).toMatchObject({ status: "resigned", resignedOn: "2026-12-01" });
   });
 
@@ -310,13 +310,13 @@ describe("퇴사 처리와 계정 관리 권한", () => {
     const sysActor = { id: sysAdmin.userId };
 
     // 대표 말고 시스템 관리자가 남아 있으므로 대표를 퇴사 처리할 수 있다.
-    await tx((t) => resignEmployee(t, { actor: sysActor, canManageUsers: true, employeeId: ceo.employeeId!, resignedOn: "2026-12-01", now: NOW }));
+    await tx((t) => resignEmployee(t, { actor: sysActor, canManageUsers: true, employeeId: ceo.employeeId!, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW }));
     expect((await db.select().from(appUser).where(eq(appUser.id, ceo.userId)))[0].isActive).toBe(false);
 
     // 이제 시스템 관리자가 마지막이다. 다른 사람이 퇴사 처리하거나 계정을 끄거나 권한을 내리지 못한다.
     const LAST = /대표 또는 시스템 관리자 계정이 하나는 남아 있어야 합니다/;
     await expectUserError(
-      tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: sysAdmin.employeeId!, resignedOn: "2026-12-02", now: LATER })),
+      tx((t) => resignEmployee(t, { actor, canManageUsers: true, employeeId: sysAdmin.employeeId!, resignedOn: "2026-12-02", today: "2026-12-02", now: LATER })),
       LAST,
     );
     await expectUserError(

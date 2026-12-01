@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input, Select, Textarea } from "@/components/ui/input";
@@ -13,6 +14,7 @@ import { CheckField, MasterToolbar, PanelSection, RowOpenButton, usePanel } from
 import { EMPLOYEE_STATUS_LABELS } from "@/modules/master/labels";
 import {
   issueAccountAction,
+  reinstateEmployeeAction,
   resetPasswordAction,
   resignEmployeeAction,
   saveEmployeeAction,
@@ -202,6 +204,27 @@ function EmployeePanel({
         )}
       </ActionForm>
 
+      {row && !resigned ? (
+        <PanelSection title="담당 직무" description="직무에 붙은 업무분장과 매뉴얼은 조직·직무 화면에서 봅니다.">
+          {row.positions.length === 0 ? (
+            <p className="text-sm text-muted">맡고 있는 직무가 없습니다.</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5" data-testid="employee-positions">
+              {row.positions.map((p) => (
+                <li key={`${p.positionId}-${p.assignmentRole}`} className="flex flex-wrap items-center gap-1.5 text-sm">
+                  <Link href={`/duties/${p.positionId}`} className="font-medium text-primary underline underline-offset-2">{p.positionName}</Link>
+                  {p.isHead ? <Badge tone="primary">부서장</Badge> : null}
+                  {p.assignmentRole === "backup" ? <Badge>부담당</Badge> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="mt-2 text-sm">
+            <Link href={`/duties?tab=people&employee=${row.id}`} className="text-primary underline underline-offset-2">담당업무 보기</Link>
+          </p>
+        </PanelSection>
+      ) : null}
+
       {row ? (
         <PanelSection title="로그인 계정" description={hasAccount ? `로그인 ID ${row.employeeNo}` : "아직 계정이 없습니다."}>
           {issued ? (
@@ -314,16 +337,54 @@ function EmployeePanel({
       {row && canEdit && !resigned && (!hasAccount || canManageUsers) && row.accountId !== currentUserId ? (
         <PanelSection
           title="퇴사 처리"
-          description="맡고 있는 직무 배정을 끝내고, 계정을 비활성으로 바꾸고, 로그인돼 있는 기기를 모두 로그아웃시킵니다. 되돌릴 수 없습니다."
+          description="맡고 있는 직무 배정을 끝내고, 계정을 비활성으로 바꾸고, 로그인돼 있는 기기를 모두 로그아웃시킵니다. 잘못 처리했으면 퇴사 직원을 열어 재직으로 되돌릴 수 있지만, 끝난 직무 배정은 다시 지정해야 합니다."
         >
+          {row.positions.some((p) => p.assignmentRole === "primary") ? (
+            <div className="mb-4 rounded-md bg-warning-soft px-3 py-3 text-sm text-ink" data-testid="resign-open-positions">
+              <p className="font-medium">맡고 있는 직무가 있습니다. 먼저 인수인계를 해 주세요.</p>
+              <ul className="mt-1.5 flex flex-col gap-1">
+                {row.positions
+                  .filter((p) => p.assignmentRole === "primary")
+                  .map((p) => (
+                    <li key={p.positionId}>
+                      <Link href={`/duties/${p.positionId}`} className="font-medium text-primary underline underline-offset-2">
+                        {p.positionName} — 담당자 변경하러 가기
+                      </Link>
+                    </li>
+                  ))}
+              </ul>
+              <p className="mt-1.5 text-muted">인수인계 없이 퇴사 처리하면 이 직무는 공석이 되고, 그 일은 부서장(없으면 대표)에게 넘어갑니다.</p>
+            </div>
+          ) : null}
           <ActionForm action={resignEmployeeAction} onSuccess={onClose}>
             {(errors) => (
               <>
                 <input type="hidden" name="employeeId" value={row.id} />
-                <Field label="퇴사일" htmlFor="emp-resigned" required error={errors?.resignedOn}>
-                  <Input id="emp-resigned" name="resignedOn" type="date" defaultValue={today} className="w-48" />
+                <Field label="퇴사일" htmlFor="emp-resigned" required error={errors?.resignedOn} hint="오늘 또는 지난 날짜. 퇴사 예정일은 미리 넣을 수 없습니다.">
+                  <Input id="emp-resigned" name="resignedOn" type="date" defaultValue={today} max={today} className="w-48" />
                 </Field>
                 <ActionSubmit className="self-start" variant="danger" pendingText="처리 중…">퇴사 처리</ActionSubmit>
+              </>
+            )}
+          </ActionForm>
+        </PanelSection>
+      ) : null}
+
+      {row && canEdit && resigned ? (
+        <PanelSection
+          title="퇴사 되돌리기"
+          description="재직 상태로 되돌립니다(잘못 처리한 퇴사, 재입사). 끝난 직무 배정은 되살아나지 않으니 조직·직무 화면에서 다시 지정해 주세요."
+        >
+          <ActionForm action={reinstateEmployeeAction} onSuccess={onClose} className="flex flex-col items-start gap-3">
+            {() => (
+              <>
+                <input type="hidden" name="employeeId" value={row.id} />
+                {hasAccount ? (
+                  <p className="text-sm text-muted" data-testid="reinstate-account-note">
+                    로그인 계정은 꺼진 채로 남습니다. 되돌린 뒤 {canManageUsers ? "위의 \"계정 사용\"을 켜고 비밀번호를 재설정해 주세요." : "대표 또는 시스템 관리자가 계정을 다시 켜야 로그인할 수 있습니다."}
+                  </p>
+                ) : null}
+                <ActionSubmit variant="secondary" pendingText="처리 중…">재직으로 되돌리기</ActionSubmit>
               </>
             )}
           </ActionForm>

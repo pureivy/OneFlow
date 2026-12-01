@@ -1,56 +1,51 @@
 import type { Metadata } from "next";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Forbidden } from "@/components/ui/forbidden";
 import { PageHeader } from "@/components/ui/page-header";
 import { AutoRefresh } from "@/hooks/use-auto-refresh";
 import { requireOfficeUser } from "@/lib/auth";
-import { can, FUNCTION_LABELS, ROLE_LABELS } from "@/lib/authz";
+import { can } from "@/lib/authz";
 import { formatKoreanDate, today } from "@/lib/clock";
+import { cn } from "@/lib/utils";
+import { scopeFor } from "@/modules/dashboard/queries";
+import { DASHBOARD_PANELS } from "@/modules/dashboard/registry";
+import type { DashboardContext } from "@/modules/dashboard/types";
+import { runDailyJobs } from "@/modules/work/daily-jobs";
 
 export const metadata: Metadata = { title: "현황판" };
 
+const SCOPE_LABELS = { all: "전체", department: "우리 부서", employee: "내 업무", none: "" } as const;
+
+/**
+ * 현황판. 패널은 modules/dashboard/registry.ts 의 목록 순서대로 그린다(패널 1개 = panels/ 의 파일 1개).
+ * 390 폭 기준: 첫 화면은 "주의 필요"와 숫자 몇 개(zone "top"), 나머지는 아래로. 탭이 보이는 동안 15초마다 새로 읽는다.
+ */
 export default async function DashboardPage() {
   const user = await requireOfficeUser();
   if (!can(user, "dashboard.view")) return <Forbidden />;
-  const todayStr = await today();
+  await runDailyJobs();
+  const ctx: DashboardContext = { user, asOf: await today(), scope: scopeFor(user) };
+  const panels = DASHBOARD_PANELS.filter((panel) => panel.visible?.(ctx) ?? true);
+  const top = panels.filter((panel) => panel.zone === "top");
+  const main = panels.filter((panel) => panel.zone === "main");
+  const scopeLabel = SCOPE_LABELS[ctx.scope.kind];
 
   return (
     <>
       <AutoRefresh />
-      <PageHeader title="현황판" description={formatKoreanDate(todayStr)} />
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card>
-          <CardHeader title="로그인 정보" />
-          <CardBody>
-            <dl className="grid grid-cols-[5rem_1fr] gap-y-2 text-sm">
-              <dt className="text-muted">이름</dt>
-              <dd className="font-medium text-ink" data-testid="dashboard-user-name">{user.name}</dd>
-              <dt className="text-muted">사번</dt>
-              <dd className="tabular-nums text-ink">{user.loginId}</dd>
-              <dt className="text-muted">역할</dt>
-              <dd className="flex flex-wrap items-center gap-1.5">
-                <Badge tone="primary" data-testid="dashboard-user-role">{ROLE_LABELS[user.role]}</Badge>
-                {user.isAdmin ? <Badge>시스템 관리자</Badge> : null}
-              </dd>
-              <dt className="text-muted">부서</dt>
-              <dd className="text-ink">
-                {user.departmentName
-                  ? `${user.departmentName}${user.departmentFunction ? ` (${FUNCTION_LABELS[user.departmentFunction]})` : ""}`
-                  : "소속 부서 없음"}
-              </dd>
-            </dl>
-          </CardBody>
-        </Card>
-        <Card>
-          <CardHeader title="오늘" />
-          <CardBody>
-            <p className="text-2xl font-semibold tracking-tight text-ink" data-testid="dashboard-today">
-              {formatKoreanDate(todayStr)}
-            </p>
-            <p className="mt-1 text-sm text-muted">업무 날짜는 서울 시간 기준입니다.</p>
-          </CardBody>
-        </Card>
+      <PageHeader title="현황판" description={`${formatKoreanDate(ctx.asOf)}${scopeLabel ? ` · ${scopeLabel}` : ""}`} />
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 lg:gap-4" data-testid="dashboard-top">
+        {top.map(({ key, Component }) => (
+          <div key={key} className="min-w-0">
+            <Component ctx={ctx} />
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 grid grid-cols-1 gap-3 lg:mt-4 lg:grid-cols-2 lg:gap-4" data-testid="dashboard-main">
+        {main.map(({ key, wide, Component }) => (
+          <div key={key} className={cn("min-w-0", wide ? "lg:col-span-2" : "")}>
+            <Component ctx={ctx} />
+          </div>
+        ))}
       </div>
     </>
   );

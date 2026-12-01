@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { dropAllSchemas, migrateDatabase, resetDatabase, truncateAllTables } from "@/db/migrate";
@@ -6,7 +7,12 @@ import { UnsafeDatabaseError } from "@/lib/db-guard";
 import { testDb } from "../helpers/db";
 import { testDatabaseUrl } from "../helpers/env";
 
-const M0_TABLES = [
+/**
+ * 지금까지의 마이그레이션이 만드는 테이블 전체(CLAUDE.md "테이블 목록"의 M0~M4 분).
+ * 정확히 이 집합이어야 한다. 표에 없는 테이블이 끼어들면 실패한다.
+ */
+const TABLES = [
+  // master.ts · system.ts (M0)
   "app_setting",
   "app_user",
   "attachment",
@@ -22,7 +28,28 @@ const M0_TABLES = [
   "position_assignment",
   "session",
   "warehouse",
-];
+  // company.ts (M1)
+  "certification",
+  "company_history",
+  "company_profile",
+  "exhibition",
+  "export_record",
+  "intellectual_property",
+  // work.ts (M2~M3)
+  "daily_report",
+  "manual",
+  "manual_version",
+  "period_plan",
+  "position_duty",
+  "recurring_task_template",
+  "task",
+  // inventory.ts (M4)
+  "bom",
+  "bom_line",
+  "lot",
+  "pad_request",
+  "stock_ledger",
+].sort();
 
 async function publicTables(): Promise<string[]> {
   const result = await testDb().execute<{ tablename: string }>(
@@ -40,9 +67,53 @@ describe("마이그레이션", () => {
 
     await closeDb();
     await migrateDatabase(url);
-    const tables = await publicTables();
-    for (const name of M0_TABLES) expect(tables, name).toContain(name);
-    expect(tables).not.toContain("ai_report");
+    expect(await publicTables()).toEqual(TABLES);
+  });
+
+  it("수기 마이그레이션의 원장 트리거(추가 전용, 음수 잔고 거부)가 설치된다", async () => {
+    const triggers = await testDb().execute<{ tgname: string; def: string }>(
+      sql`select tgname, pg_get_triggerdef(oid) as def from pg_trigger
+          where tgrelid = 'public.stock_ledger'::regclass and not tgisinternal`,
+    );
+    const byName = new Map(triggers.rows.map((r) => [r.tgname, r.def]));
+    expect([...byName.keys()].sort()).toEqual(["stock_ledger_append_only", "stock_ledger_non_negative_balance"]);
+    expect(byName.get("stock_ledger_append_only")).toMatch(/BEFORE (UPDATE OR DELETE|DELETE OR UPDATE) ON .*stock_ledger.* FOR EACH ROW/);
+    // 0004: 음수 잔고를 막는 두 번째 방어선(동작은 schema-constraints.test.ts)
+    expect(byName.get("stock_ledger_non_negative_balance")).toMatch(/AFTER INSERT ON .*stock_ledger.* FOR EACH ROW/);
+  });
+
+  it("0003: handover_drafted_at 컬럼이 생기고, 이미 작성 중이던 인계만 초안으로 옮겨진다", async () => {
+    const db = testDb();
+    const column = await db.execute<{ data_type: string; is_nullable: string }>(
+      sql`select data_type, is_nullable from information_schema.columns
+          where table_name = 'position_assignment' and column_name = 'handover_drafted_at'`,
+    );
+    expect(column.rows).toEqual([{ data_type: "timestamp with time zone", is_nullable: "YES" }]);
+
+    // 마이그레이션 파일의 이관 문장(UPDATE)을 그대로 실행해 대상 행을 확인한다.
+    const statements = readFileSync("drizzle/0003_handover_drafted_at.sql", "utf8").split("--> statement-breakpoint");
+    const backfill = statements.find((statement) => /^\s*(--.*\n)*\s*UPDATE /m.test(statement));
+    expect(backfill).toBeDefined();
+    await truncateAllTables(testDatabaseUrl());
+    await db.execute(sql`insert into department (code, name, function) values ('D1', 'd', 'sales')`);
+    await db.execute(sql`insert into position (code, department_id, name) values ('P1', 1, 'a'), ('P2', 1, 'b'), ('P3', 1, 'c'), ('P4', 1, 'd')`);
+    await db.execute(sql`insert into employee (employee_no, name) values ('E1', 'a'), ('E2', 'b')`);
+    await db.execute(sql`
+      insert into position_assignment (position_id, employee_id, started_on, ended_on, handover_note, handover_to_employee_id, updated_at) values
+        (1, 1, '2026-11-01', null, '작성 중 메모', null, '2026-11-20T00:00:00Z'),
+        (2, 1, '2026-11-01', null, null, 2, '2026-11-21T00:00:00Z'),
+        (3, 1, '2026-11-01', null, null, null, '2026-11-22T00:00:00Z'),
+        (4, 1, '2026-11-01', '2026-11-10', '확정된 메모', 2, '2026-11-23T00:00:00Z')`);
+    await db.execute(sql.raw(backfill!));
+    const rows = await db.execute<{ position_id: number; drafted: string | null }>(
+      sql`select position_id, to_char(handover_drafted_at at time zone 'UTC', 'YYYY-MM-DD') as drafted from position_assignment order by position_id`,
+    );
+    expect(rows.rows).toEqual([
+      { position_id: 1, drafted: "2026-11-20" },
+      { position_id: 2, drafted: "2026-11-21" },
+      { position_id: 3, drafted: null },
+      { position_id: 4, drafted: null },
+    ]);
   });
 
   it("두 번 적용해도 오류 없이 그대로다", async () => {

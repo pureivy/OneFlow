@@ -1,25 +1,32 @@
 import { defineConfig, devices } from "@playwright/test";
 import { config as loadEnv } from "dotenv";
+import { currentLane, laneDatabaseUrl, laneDistDir, laneE2ePort, laneTestResultsDir } from "./src/lib/lane";
 
 loadEnv({ path: ".env.local", quiet: true });
 
-const PORT = Number(process.env.E2E_PORT ?? 3100);
-const e2eDatabaseUrl = process.env.E2E_DATABASE_URL;
-if (!e2eDatabaseUrl) throw new Error("E2E_DATABASE_URL 이 설정되지 않았습니다(.env.local 확인).");
+const lane = currentLane();
+const PORT = Number(process.env.E2E_PORT ?? laneE2ePort(lane));
+const baseE2eDatabaseUrl = process.env.E2E_DATABASE_URL;
+if (!baseE2eDatabaseUrl) throw new Error("E2E_DATABASE_URL 이 설정되지 않았습니다(.env.local 확인).");
+const e2eDatabaseUrl = laneDatabaseUrl(baseE2eDatabaseUrl, lane);
 
 /**
  * E2E 는 전용 포트(3100)에 E2E=1, DATABASE_URL=E2E_DATABASE_URL 로 띄운 운영 빌드에서 돈다.
  * 서버를 띄우기 전에 scripts/e2e-prepare.ts 가 oneflow_e2e 를 비우고 마이그레이션·시연 시드·시계 고정을 한다.
  *
+ * 병렬 작업 갈래: OF_LANE=a|b|c 면 DB(oneflow_e2e_<갈래>)·포트(3101~3103)·빌드 폴더(.next-e2e-<갈래>)·
+ * 결과 폴더(test-results-<갈래>)가 갈래별로 나뉜다(src/lib/lane.ts). 갈래끼리 동시에 돌려도 서로 닿지 않는다.
+ *
  * 파일 이름으로 대상 폭을 정한다.
- *   *.phone.spec.ts   → 390   (현황판 등 폰 흐름)
- *   *.tablet.spec.ts  → 1024  (현장 패드 흐름)
- *   *.desktop.spec.ts → 1440  (사무 흐름)
- *   *.all.spec.ts     → 세 폭 모두(넘침 스모크처럼 폭마다 봐야 하는 것만)
+ *   *.phone.spec.ts   → 390        (현황판 등 폰 흐름)
+ *   *.tablet.spec.ts  → 1024 와 1280×853 둘 다(현장 패드 흐름. 기준은 1280×853, 배율이 다른 단말을 위해 1024 도 본다)
+ *   *.floor.spec.ts   → 1280×853   (현장 기준 폭에서만 볼 것)
+ *   *.desktop.spec.ts → 1440       (사무 흐름)
+ *   *.all.spec.ts     → 네 폭 모두(넘침 스모크처럼 폭마다 봐야 하는 것만)
  */
 export default defineConfig({
   testDir: "tests/e2e",
-  outputDir: "test-results",
+  outputDir: laneTestResultsDir(lane),
   fullyParallel: false,
   workers: 1,
   forbidOnly: true,
@@ -45,6 +52,12 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"], viewport: { width: 1024, height: 768 }, hasTouch: true },
     },
     {
+      // 현장 기준: 삼성 갤럭시 북 10.6(Windows, 1920×1280, 배율 150%)의 브라우저 폭. docs/devices.md
+      name: "floor-1280",
+      testMatch: /\.(floor|tablet|all)\.spec\.ts$/,
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 853 }, hasTouch: true },
+    },
+    {
       name: "desktop-1440",
       testMatch: /\.(desktop|all)\.spec\.ts$/,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
@@ -61,6 +74,8 @@ export default defineConfig({
       E2E: "1",
       DATABASE_URL: e2eDatabaseUrl,
       PORT: String(PORT),
+      // 갈래가 있으면 전용 빌드 폴더(next.config.ts 가 읽는다). 없으면 기본 .next.
+      ...(lane ? { NEXT_DIST_DIR: laneDistDir(lane) } : {}),
     },
   },
 });

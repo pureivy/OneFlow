@@ -15,6 +15,7 @@
 
 # next.js
 /.next/
+/.next-e2e-*/
 /out/
 
 # production
@@ -44,6 +45,7 @@ next-env.d.ts
 # oneflow
 /backups/
 /test-results/
+/test-results-*/
 /playwright-report/
 /blob-report/
 /storage/

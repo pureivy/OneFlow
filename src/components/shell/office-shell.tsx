@@ -72,12 +72,15 @@ export function OfficeShell({
   user,
   nav,
   logoutAction,
+  bell,
   children,
 }: {
   companyName: string;
   user: ShellUser;
   nav: NavLink[];
   logoutAction: () => Promise<void>;
+  /** 알림 종(선택). PC 사이드바 머리와 폰·태블릿 상단 바에 한 번씩 놓인다(둘 중 하나만 보인다). */
+  bell?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -92,7 +95,8 @@ export function OfficeShell({
         <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-surface lg:flex">
           <div className="flex h-14 items-center gap-2 border-b border-line px-4">
             <span className="grid size-7 place-items-center rounded-md bg-primary text-xs font-bold text-white">OF</span>
-            <span className="truncate text-sm font-semibold text-ink">{companyName}</span>
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{companyName}</span>
+            {bell ? <div className="-mr-2 shrink-0">{bell}</div> : null}
           </div>
           <nav aria-label="주 메뉴" className="flex-1 overflow-y-auto p-3">
             <NavList nav={nav} pathname={pathname} />
@@ -102,13 +106,14 @@ export function OfficeShell({
 
         {/* 폰·태블릿 상단 바 */}
         <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-line bg-surface px-4 lg:hidden">
-          <span className="truncate text-base font-semibold text-ink">{current?.label ?? companyName}</span>
+          <span className="min-w-0 flex-1 truncate text-base font-semibold text-ink">{current?.label ?? companyName}</span>
+          {bell ? <div className="shrink-0">{bell}</div> : null}
           <button
             type="button"
             onClick={() => setMenuOpen(true)}
             aria-label="전체 메뉴 열기"
             aria-expanded={menuOpen}
-            className="-mr-2 grid size-11 place-items-center rounded-md text-ink hover:bg-subtle"
+            className="-mr-2 grid size-11 shrink-0 place-items-center rounded-md text-ink hover:bg-subtle"
           >
             <Menu className="size-6" aria-hidden="true" />
           </button>

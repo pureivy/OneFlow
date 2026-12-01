@@ -4,12 +4,13 @@ import { revalidatePath } from "next/cache";
 import { formToObject, runAction, type ActionResult } from "@/lib/action";
 import { requireActionUser } from "@/lib/auth";
 import { can } from "@/lib/authz";
-import { now } from "@/lib/clock";
+import { now, seoulDate } from "@/lib/clock";
 import { withTx } from "@/lib/db";
 import { setActiveSchema } from "@/modules/master/validators";
 import {
   generateInitialPassword,
   issueAccount,
+  reinstateEmployee,
   resetPassword,
   resignEmployee,
   saveDepartment,
@@ -27,6 +28,7 @@ import {
   resignSchema,
   updateAccountSchema,
 } from "./validators";
+import { reinstateSchema } from "./position-validators";
 
 /** 발급·재설정 직후 화면에 한 번만 보여 줄 임시 비밀번호 */
 export type IssuedPassword = { loginId: string; initialPassword: string };
@@ -71,9 +73,29 @@ export async function resignEmployeeAction(_prev: ActionResult | null, formData:
     const at = await now();
     // 계정이 있는 직원의 퇴사는 계정을 끄는 일이라 user.manage 가 더 필요하다(service 가 대상을 보고 판단한다).
     const canManageUsers = can(user, "user.manage");
-    await withTx((tx) => resignEmployee(tx, { actor: user, canManageUsers, ...input, now: at }));
+    await withTx((tx) => resignEmployee(tx, { actor: user, canManageUsers, ...input, today: seoulDate(at), now: at }));
     revalidatePath("/master");
+    revalidatePath("/duties", "layout");
     return { ok: true, message: "퇴사 처리했습니다." };
+  });
+}
+
+/**
+ * 퇴사 처리를 되돌린다(재직으로). 계정은 꺼진 채로 두고, 다시 켜는 것은 계정 관리(updateAccountAction, user.manage)로 한다.
+ * 끝난 직무 배정은 되살리지 않는다(/duties 에서 다시 지정).
+ */
+export async function reinstateEmployeeAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("master.edit");
+    const input = reinstateSchema.parse(formToObject(formData));
+    const at = await now();
+    const result = await withTx((tx) => reinstateEmployee(tx, { actor: user, ...input, now: at }));
+    revalidatePath("/master");
+    revalidatePath("/duties", "layout");
+    return {
+      ok: true,
+      message: result.hasInactiveAccount ? "재직으로 되돌렸습니다. 로그인 계정은 꺼져 있습니다." : "재직으로 되돌렸습니다.",
+    };
   });
 }
 

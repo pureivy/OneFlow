@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
-import { appUser, department, employee, item, partner, warehouse } from "@/db/schema";
+import { appUser, department, employee, item, partner, position, warehouse } from "@/db/schema";
 import { seedBase, SEED_EMPLOYEES } from "@/db/seed/base";
 import { seedDemo } from "@/db/seed/demo";
 import { verifySecret } from "@/lib/auth-core";
@@ -25,6 +25,8 @@ async function snapshot(): Promise<Record<string, string>> {
   return out;
 }
 
+// 모듈별 시드(회사정보·업무·재고)의 내용 검사는 seed-company / seed-work / seed-inventory.test.ts 에 있다(갈래별 파일).
+// 여기의 멱등 검사는 전 테이블을 지문으로 비교하므로 모듈 시드도 함께 걸린다.
 describe("기본 시드", () => {
   beforeAll(async () => {
     await resetData();
@@ -40,6 +42,7 @@ describe("기본 시드", () => {
       ...(await db.select({ name: partner.name }).from(partner)),
       ...(await db.select({ name: item.name }).from(item)),
       ...(await db.select({ name: warehouse.name }).from(warehouse)),
+      ...(await db.select({ name: position.name }).from(position)),
     ].map((r) => r.name);
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name.startsWith("[샘플]"), name).toBe(true);
@@ -111,6 +114,26 @@ describe("기본 시드", () => {
     await seedDemo(testDb(), TEST_SEED);
     const before = await snapshot();
     await seedDemo(testDb(), TEST_SEED);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("화면에서 공석으로 만든 시드 직무는 다시 실행해도 원래 담당자가 되살아나지 않는다", async () => {
+    const db = testDb();
+    const open = async () =>
+      (
+        await db.execute<{ n: string }>(
+          sql`select count(*)::text as n from position_assignment pa join position p on p.id = pa.position_id
+              where p.code = 'P40-01' and pa.ended_on is null`,
+        )
+      ).rows[0].n;
+    expect(await open()).toBe("1");
+    await db.execute(
+      sql`update position_assignment set ended_on = started_on, end_reason = '인수인계'
+          where position_id = (select id from position where code = 'P40-01') and ended_on is null`,
+    );
+    const before = await snapshot();
+    await seedBase(db, TEST_SEED);
+    expect(await open()).toBe("0");
     expect(await snapshot()).toEqual(before);
   });
 

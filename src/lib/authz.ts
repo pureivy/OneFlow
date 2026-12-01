@@ -31,20 +31,23 @@ export type Action =
   | "master.edit"
   | "user.manage" // 계정 생성·비활성·비밀번호 초기화·역할 변경, 로그인 계정이 있는 직원의 퇴사 처리
   // M1 회사정보·소개서
-  | "company.view"
-  | "company.edit"
+  | "company.view" // 회사정보 조회·회사소개서 PDF 내려받기
+  | "company.edit" // 기본현황·연혁·인증·특허·전시회·수출 실적·소개서 노출 설정
   // M2 조직·직무·매뉴얼·인계
   | "duty.view"
-  | "duty.edit" // 직무·업무분장·담당자 배정(퇴사 처리는 master.edit + 계정이 있으면 user.manage)
-  | "manual.edit"
-  | "handover.write"
+  // 직무·업무분장·담당자 배정·인계 확정. 부서장은 자기 부서만(canForDepartment 로 대상 부서를 검사).
+  // 퇴사 처리는 master.edit + 계정이 있으면 user.manage.
+  | "duty.edit"
+  | "manual.edit" // 매뉴얼 작성·개정·보관. 부서장은 자기 부서만(canForDepartment)
+  | "handover.write" // 인계 메모 작성(현재 담당자 본인 — 본인 여부는 service 가 검사)·인수 확인
   // M3 업무
   | "task.view"
-  | "task.do" // 내 업무 완료·업무일지
-  | "task.assign" // 업무지시·정기업무 템플릿
+  | "task.do" // 내 업무 추가·완료·업무일지·주간/월간 계획 메모
+  | "task.assign" // 업무지시·정기업무 템플릿(대표·부서장. 부서 제한 없음)
   // M4 재고
   | "inventory.view"
-  | "inventory.edit" // 기초재고·입고·이동
+  | "inventory.opening" // 기초재고 등록
+  | "inventory.edit" // 입고·이동(M8)
   | "inventory.adjust" // 조정·폐기·LOT 보류/해제
   | "bom.edit"
   | "label.print"
@@ -73,11 +76,11 @@ export const PERMISSIONS: Record<Action, Rule> = {
   "user.manage": { roles: ["ceo"] },
 
   "company.view": { roles: OFFICE },
-  "company.edit": { roles: LEADERS, functions: ["admin", "sales"] },
+  "company.edit": { roles: LEADERS, functions: ["admin"] },
 
   "duty.view": { roles: OFFICE },
   "duty.edit": { roles: LEADERS },
-  "manual.edit": { roles: OFFICE },
+  "manual.edit": { roles: LEADERS },
   "handover.write": { roles: OFFICE },
 
   "task.view": { roles: OFFICE },
@@ -85,6 +88,7 @@ export const PERMISSIONS: Record<Action, Rule> = {
   "task.assign": { roles: LEADERS },
 
   "inventory.view": { roles: ["ceo", "manager", "staff", "floor"] },
+  "inventory.opening": { roles: LEADERS, functions: ["logistics", "production", "admin"] },
   "inventory.edit": { roles: ["manager", "staff", "floor"], functions: ["logistics", "production", "admin"] },
   "inventory.adjust": { roles: LEADERS, functions: ["logistics", "production", "admin"] },
   "bom.edit": { roles: LEADERS, functions: ["production", "admin"] },
@@ -103,6 +107,35 @@ export function can(user: AuthUser | null | undefined, action: Action): boolean 
   if (!rule.roles.includes(user.role)) return false;
   if (!rule.functions) return true;
   return user.departmentFunction !== null && rule.functions.includes(user.departmentFunction);
+}
+
+/**
+ * 부서 단위 권한("해당 부서장"). `can(user, action)` 을 통과하고, 대표·시스템 관리자이거나 대상이 자기 부서일 때만 true.
+ * duty.edit / manual.edit 처럼 "부서장은 자기 부서만"인 권한에 쓴다.
+ *
+ * - Server Action 은 먼저 `requireActionUser("duty.edit")` 로 들어오고, 대상 부서를 알게 된 뒤(service 안에서)
+ *   `assertCanForDepartment(actor, "duty.edit", departmentId)` 를 부른다(권한 매트릭스는 진입 권한만 본다).
+ * - 화면의 버튼 노출도 같은 함수로 정한다.
+ * - departmentId 가 null(부서 없는 대상)이면 대표·시스템 관리자만 통과한다.
+ */
+export function canForDepartment(
+  user: (AuthUser & { departmentId: number | null }) | null | undefined,
+  action: Action,
+  departmentId: number | null,
+): boolean {
+  if (!user || !can(user, action)) return false;
+  if (user.role === "ceo" || user.isAdmin) return true;
+  return departmentId !== null && user.departmentId === departmentId;
+}
+
+export function assertCanForDepartment(
+  user: (AuthUser & { departmentId: number | null }) | null | undefined,
+  action: Action,
+  departmentId: number | null,
+): void {
+  if (!canForDepartment(user, action, departmentId)) {
+    throw new ForbiddenError("자기 부서의 항목만 처리할 수 있습니다.");
+  }
 }
 
 export function isOfficeRole(role: Role): boolean {
