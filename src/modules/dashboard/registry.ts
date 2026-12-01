@@ -1,6 +1,12 @@
 import { accountPanel } from "./panels/account";
 import { attentionPanel } from "./panels/attention";
 import { highlightsPanel } from "./panels/highlights";
+import { ordersPanel } from "./panels/orders";
+import { productionPanel } from "./panels/production";
+import { productionResultsPanel } from "./panels/production-results";
+import { risksPanel } from "./panels/risks";
+import { shippingPanel } from "./panels/shipping";
+import { stockSummaryPanel } from "./panels/stock-summary";
 import { taskNumbersPanel } from "./panels/task-numbers";
 import { taskProgressPanel } from "./panels/task-progress";
 import { vacantPositionsPanel } from "./panels/vacant-positions";
@@ -21,7 +27,13 @@ export const DASHBOARD_PANELS: readonly DashboardPanel[] = [
   taskNumbersPanel,
   // ── 아래 ──
   taskProgressPanel, // M3 업무
+  ordersPanel, // M5 발주
+  shippingPanel, // M9 출고·매출
+  risksPanel, // M9 납기 지연·재고 부족
+  productionPanel, // M6 생산계획
+  productionResultsPanel, // M7 생산 계획 대비 실적
   highlightsPanel, // M3 업무일지
+  stockSummaryPanel, // M8 재고
   vacantPositionsPanel, // M2 조직
   accountPanel, // M0
 ];

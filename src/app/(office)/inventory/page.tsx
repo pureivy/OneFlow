@@ -13,8 +13,14 @@ import { formatKoreanDate, today } from "@/lib/clock";
 import { BomBoard } from "@/modules/inventory/components/bom-board";
 import { MovementList } from "@/modules/inventory/components/movement-list";
 import { OpeningForm } from "@/modules/inventory/components/opening-form";
+import { ReceiptForm } from "@/modules/inventory/components/receipt-form";
+import { ReceiptList } from "@/modules/inventory/components/receipt-list";
 import { StockAlerts } from "@/modules/inventory/components/stock-alerts";
 import { StockBoard } from "@/modules/inventory/components/stock-board";
+import { StocktakeForm } from "@/modules/inventory/components/stocktake-form";
+import { WarehouseStock } from "@/modules/inventory/components/warehouse-stock";
+import { getLastSupplierId, getWarehouseStock, listPurchaseReceipts, listStocktakeRows, listSupplierOptions } from "@/modules/inventory/ops-queries";
+import { newPadRequestId } from "@/modules/inventory/pad-request";
 import {
   getStockAlerts,
   getStockOverview,
@@ -29,10 +35,10 @@ import { ITEM_TYPE_LABELS } from "@/modules/master/labels";
 
 export const metadata: Metadata = { title: "재고" };
 
-const TAB_KEYS = ["stock", "opening", "alerts", "bom", "moves"] as const;
+const TAB_KEYS = ["stock", "warehouses", "receive", "stocktake", "opening", "alerts", "bom", "moves"] as const;
 type TabKey = (typeof TAB_KEYS)[number];
 
-/** 현재고·입출고 내역의 조건 줄(품목 유형·창고). 상태는 URL 에 둔다. */
+/** 현재고·실사·입출고 내역의 조건 줄(품목 유형·창고). 상태는 URL 에 둔다. */
 function StockFilter({ tab, itemType, warehouseId, warehouses }: { tab: TabKey; itemType: string; warehouseId: number | null; warehouses: { id: number; name: string }[] }) {
   const filtered = itemType !== "all" || warehouseId !== null;
   return (
@@ -62,8 +68,13 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
 
   const params = await searchParams;
   const canOpening = can(user, "inventory.opening");
+  const canReceive = can(user, "inventory.edit");
+  const canStocktake = can(user, "inventory.adjust");
   const tabs: TabItem[] = [
     { key: "stock", label: "현재고" },
+    { key: "warehouses", label: "창고별" },
+    ...(canReceive ? [{ key: "receive", label: "구매 입고" }] : []),
+    ...(canStocktake ? [{ key: "stocktake", label: "실사" }] : []),
     ...(canOpening ? [{ key: "opening", label: "기초재고 등록" }] : []),
     { key: "alerts", label: "주의 재고" },
     { key: "bom", label: "BOM" },
@@ -71,11 +82,12 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
   ];
   const picked = pickTab(params.tab, TAB_KEYS, "stock");
   // 권한 없는 탭 주소로 들어오면 현재고를 보여 준다(등록 액션도 서버에서 다시 막는다).
-  const tab: TabKey = picked === "opening" && !canOpening ? "stock" : picked;
+  const denied = (picked === "opening" && !canOpening) || (picked === "receive" && !canReceive) || (picked === "stocktake" && !canStocktake);
+  const tab: TabKey = denied ? "stock" : picked;
   const todayStr = await today();
 
   let content: React.ReactNode;
-  if (tab === "stock" || tab === "moves") {
+  if (tab === "stock" || tab === "moves" || tab === "stocktake") {
     const itemType = pickParam(params.type, ["all", ...ITEM_TYPES] as const, "all");
     const warehouseId = idParam(params.warehouse);
     const warehouses = await listWarehouseOptions();
@@ -98,6 +110,14 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
           />
         </>
       );
+    } else if (tab === "stocktake") {
+      const rows = await listStocktakeRows({ itemType, warehouseId }, todayStr);
+      content = (
+        <>
+          {filter}
+          <StocktakeForm key={`${itemType}|${warehouseId}`} rows={rows} />
+        </>
+      );
     } else {
       const rows = await listMovements({ itemType, warehouseId, limit: 200 });
       content = (
@@ -108,6 +128,26 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
         </>
       );
     }
+  } else if (tab === "warehouses") {
+    content = <WarehouseStock rows={await getWarehouseStock(todayStr)} />;
+  } else if (tab === "receive") {
+    const showCost = can(user, "view_amount");
+    const [suppliers, lastSupplierId, items, warehouses, receipts] = await Promise.all([
+      listSupplierOptions(),
+      getLastSupplierId(),
+      listItemOptions(),
+      listWarehouseOptions(),
+      listPurchaseReceipts({ limit: 50 }, { includeCost: showCost }),
+    ]);
+    content = (
+      <div className="flex min-w-0 flex-col gap-8">
+        <ReceiptForm suppliers={suppliers} lastSupplierId={lastSupplierId} items={items} warehouses={warehouses} showCost={showCost} today={todayStr} requestId={newPadRequestId()} />
+        <section className="flex min-w-0 flex-col gap-2">
+          <h2 className="text-base font-semibold text-ink">최근 구매 입고</h2>
+          <ReceiptList rows={receipts} showCost={showCost} />
+        </section>
+      </div>
+    );
   } else if (tab === "opening") {
     const [items, warehouses] = await Promise.all([listItemOptions(), listWarehouseOptions()]);
     content = <OpeningForm items={items} warehouses={warehouses} showCost={can(user, "view_amount")} today={todayStr} />;

@@ -41,7 +41,16 @@ describe("can", () => {
 
   it("현장 단말은 명시된 권한만 가진다", () => {
     const allowed = ACTIONS.filter((a) => can(floor, a)).sort();
-    expect(allowed).toEqual(["floor.use", "inventory.edit", "inventory.view", "label.print", "settings.password"]);
+    expect(allowed).toEqual([
+      "floor.inventory",
+      "floor.use",
+      "inventory.edit",
+      "inventory.view",
+      "label.print",
+      "production.record",
+      "settings.password",
+      "shipment.scan",
+    ]);
     expect(can(floor, "inventory.opening")).toBe(false);
     expect(can(floor, "dashboard.view")).toBe(false);
     expect(can(floor, "master.view")).toBe(false);
@@ -128,6 +137,113 @@ describe("can", () => {
     expect(can(user("staff", null), "inventory.view")).toBe(true);
     expect(can(ceo, "inventory.opening")).toBe(true);
     expect(can(user("staff", "sales", true), "inventory.adjust")).toBe(true);
+  });
+
+  // ── M5~M9 (스키마 차선에서 미리 등록) ──
+  const MANAGER_AND_STAFF = ["manager", "staff"] as const;
+
+  it("발주: 조회는 사무 전원(현장 단말 불가), 등록·변경은 대표·시스템 관리자·영업 부서장/직원", () => {
+    for (const fn of FUNCTIONS) {
+      for (const role of MANAGER_AND_STAFF) {
+        expect(can(user(role, fn), "order.view"), `${role} ${fn}`).toBe(true);
+        expect(can(user(role, fn), "order.edit"), `${role} ${fn}`).toBe(fn === "sales");
+      }
+    }
+    expect(can(user("staff", null), "order.view")).toBe(true);
+    expect(can(user("staff", null), "order.edit")).toBe(false);
+    expect(can(ceo, "order.edit")).toBe(true);
+    expect(can(user("staff", "logistics", true), "order.edit")).toBe(true);
+    expect(can(floor, "order.view")).toBe(false);
+    expect(can(floor, "order.edit")).toBe(false);
+  });
+
+  it("영업 진행: 등록·수정은 영업, 조회는 금액 조회 범위(영업·관리)와 같다", () => {
+    for (const fn of FUNCTIONS) {
+      for (const role of MANAGER_AND_STAFF) {
+        expect(can(user(role, fn), "lead.edit"), `${role} ${fn}`).toBe(fn === "sales");
+        expect(can(user(role, fn), "lead.view"), `${role} ${fn}`).toBe(can(user(role, fn), "view_amount"));
+      }
+    }
+    expect(can(ceo, "lead.edit")).toBe(true);
+    expect(can(floor, "lead.view")).toBe(false);
+    expect(can(floor, "lead.edit")).toBe(false);
+  });
+
+  it("생산: 조회는 사무 전원, 계획·지시는 대표·생산 부서장/직원, 실적 등록은 생산 사무와 현장 단말", () => {
+    for (const fn of FUNCTIONS) {
+      for (const role of MANAGER_AND_STAFF) {
+        expect(can(user(role, fn), "production.view"), `${role} ${fn}`).toBe(true);
+        expect(can(user(role, fn), "production.plan"), `${role} ${fn}`).toBe(fn === "production");
+        expect(can(user(role, fn), "production.record"), `${role} ${fn}`).toBe(fn === "production");
+      }
+    }
+    expect(can(ceo, "production.plan")).toBe(true);
+    expect(can(ceo, "production.record")).toBe(true);
+    expect(can(floor, "production.record")).toBe(true);
+    expect(can(floor, "production.plan")).toBe(false);
+    expect(can(floor, "production.view")).toBe(false);
+  });
+
+  it("품질 기록 확인·LOT 보류 해제: 생산·관리 부서장 이상", () => {
+    for (const fn of FUNCTIONS) {
+      expect(can(user("manager", fn), "qc.verify"), fn).toBe(fn === "production" || fn === "admin");
+      expect(can(user("staff", fn), "qc.verify"), fn).toBe(false);
+    }
+    expect(can(ceo, "qc.verify")).toBe(true);
+    expect(can(user("staff", "sales", true), "qc.verify")).toBe(true);
+    expect(can(floor, "qc.verify")).toBe(false);
+  });
+
+  it("현장 재고(입고·이동·조정·폐기 등록): 현장 단말과 물류·생산 사무. 폐기 승인은 물류·생산·관리 부서장 이상", () => {
+    for (const fn of FUNCTIONS) {
+      const field = fn === "logistics" || fn === "production";
+      for (const role of MANAGER_AND_STAFF) {
+        expect(can(user(role, fn), "floor.inventory"), `${role} ${fn}`).toBe(field);
+      }
+      expect(can(user("manager", fn), "inventory.scrap.approve"), fn).toBe(field || fn === "admin");
+      expect(can(user("staff", fn), "inventory.scrap.approve"), fn).toBe(false);
+      // 폐기 승인자는 사무의 조정·폐기 권한자와 같다.
+      for (const role of MANAGER_AND_STAFF) {
+        expect(can(user(role, fn), "inventory.scrap.approve"), `${role} ${fn}`).toBe(can(user(role, fn), "inventory.adjust"));
+      }
+    }
+    expect(can(floor, "floor.inventory")).toBe(true);
+    expect(can(ceo, "floor.inventory")).toBe(true);
+    // 현장 단말은 폐기를 등록할 수 있을 뿐 스스로 승인하지 못한다.
+    expect(can(floor, "inventory.scrap.approve")).toBe(false);
+    expect(can(user("floor", null, true), "inventory.scrap.approve")).toBe(false);
+    expect(can(ceo, "inventory.scrap.approve")).toBe(true);
+  });
+
+  it("출고: 조회는 사무 전원, 계획·확정은 대표·물류 부서장/직원, 스캔은 물류 사무와 현장 단말", () => {
+    for (const fn of FUNCTIONS) {
+      for (const role of MANAGER_AND_STAFF) {
+        expect(can(user(role, fn), "shipment.view"), `${role} ${fn}`).toBe(true);
+        expect(can(user(role, fn), "shipment.plan"), `${role} ${fn}`).toBe(fn === "logistics");
+        expect(can(user(role, fn), "shipment.scan"), `${role} ${fn}`).toBe(fn === "logistics");
+      }
+    }
+    expect(can(ceo, "shipment.plan")).toBe(true);
+    expect(can(floor, "shipment.scan")).toBe(true);
+    expect(can(floor, "shipment.plan")).toBe(false);
+    expect(can(floor, "shipment.view")).toBe(false);
+  });
+
+  it("반품 처리는 물류·영업. 거래명세서 열람(view_amount)과 현장 단말 계정 관리(user.manage)는 기존 권한을 그대로 쓴다", () => {
+    for (const fn of FUNCTIONS) {
+      for (const role of MANAGER_AND_STAFF) {
+        expect(can(user(role, fn), "return.manage"), `${role} ${fn}`).toBe(fn === "logistics" || fn === "sales");
+      }
+    }
+    expect(can(ceo, "return.manage")).toBe(true);
+    expect(can(floor, "return.manage")).toBe(false);
+    // 명세서·단말 관리를 위한 별도 권한 이름은 만들지 않는다(같은 규칙이 두 군데에서 어긋나지 않게).
+    expect(ACTIONS.filter((a) => /statement|terminal|device/.test(a))).toEqual([]);
+    // 출고를 확정하는 물류 직원도 명세서(금액)는 보지 못한다.
+    expect(can(user("staff", "logistics"), "shipment.plan")).toBe(true);
+    expect(can(user("staff", "logistics"), "view_amount")).toBe(false);
+    expect(can(user("manager", "logistics"), "user.manage")).toBe(false);
+    expect(can(ceo, "user.manage")).toBe(true);
   });
 
   it("부서 단위 권한(canForDepartment): 부서장은 자기 부서만, 대표·시스템 관리자는 모든 부서", () => {

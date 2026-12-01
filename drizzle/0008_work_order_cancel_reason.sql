@@ -1,0 +1,2 @@
+ALTER TABLE "work_order" ADD COLUMN "cancel_reason" text;--> statement-breakpoint
+ALTER TABLE "work_order" ADD CONSTRAINT "work_order_cancel_reason_check" CHECK ("work_order"."cancel_reason" is null or ("work_order"."status" = 'cancelled' and btrim("work_order"."cancel_reason") <> ''));

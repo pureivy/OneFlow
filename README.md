@@ -29,7 +29,7 @@ pnpm dev                        # http://localhost:3000
 | `OF_LANE=a\|b\|c pnpm test…` | 병렬 작업용. 통합 테스트·E2E가 갈래별 DB(`oneflow_test_a` 등)·포트(3101~3103)·빌드 폴더(`.next-e2e-a`)를 쓴다. 규칙은 `CLAUDE.md`의 "병렬 작업(갈래) 규약" |
 | `pnpm db:generate` | 스키마 변경으로 SQL 마이그레이션 생성(`drizzle/`). 트리거 등 수기 SQL은 `pnpm exec drizzle-kit generate --custom --name=…` |
 | `pnpm db:migrate` | 마이그레이션 적용. `--target dev\|test\|e2e`(기본 dev) |
-| `pnpm db:seed` / `pnpm db:seed:demo` | 기본 시드 / 시연 시드 |
+| `pnpm db:seed` / `pnpm db:seed:demo` | 기본 시드 / 시연 시드(기본 + 최근 30일의 [샘플] 발주·생산·입고·출고·반품 이력). 시연 때 사람이 확인할 항목은 `docs/demo-checklist.md` |
 | `pnpm db:reset` | DB를 비우고 마이그레이션 재적용(시드는 따로) |
 | `pnpm db:backup` | `pg_dump`로 `backups/`에 백업 |
 
@@ -56,6 +56,13 @@ DB를 지우는 명령은 접속 호스트가 localhost이고 DB 이름이 `onef
 - 업무지시: 대표·부서장이 `/tasks`의 "업무지시"로 직무(또는 사람을 골라 그 사람의 직무)에 지시한다. 여러 직무에 한 번에 지시할 수 있고 "지시한 업무"에서 진행을 본다. 받은 사람에게는 화면 위 종 모양 알림이 뜬다.
 - 정기업무: 조직·직무 → 직무 → "정기업무" 탭에서 매일·매주·매월 되풀이되는 일을 등록한다. 해당하는 날 그 직무 담당자의 오늘 업무에 자동으로 생긴다(31일처럼 그 달에 없는 날은 말일).
 - 현황판(`/dashboard`): 맨 위에 "주의 필요"와 오늘 숫자, 아래에 부서별·직원별 진행(부서를 누르면 직원별로 펼쳐짐), 주요 업무보고, 담당자 없는 직무. 15초마다 새로 읽는다.
+
+## 출고·물류 (M9)
+
+- `출고`(/shipments): 발주 잔량에서 출고계획을 만들면 선입선출로 LOT 이 할당된다. 확정은 현장 패드(/floor/ship)에서 LOT 라벨을 찍어 하고, 확정하면 재고 차감·거래명세서 발행·발주 종결 판정이 한 번에 일어난다.
+- 거래명세서 PDF: `/api/shipments/<출고 id>/statement.pdf`(금액 권한자만). 반품·교환, 배송 정보(운송사·송장·배송 완료)도 같은 화면에서 다룬다.
+- 종단 시나리오 E2E(`tests/e2e/full-flow.spec.ts`, docs/plan.md 5절 1~8번)는 전체 E2E 의 맨 마지막에 돈다. 따로 돌릴 때: `pnpm test:e2e --project=full-flow --no-deps`.
+- 규칙·잠금 순서·알려진 한계는 `CLAUDE.md`의 "출고·물류" 절.
 
 ## 알려진 한계
 

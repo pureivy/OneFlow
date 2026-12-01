@@ -2,7 +2,7 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { formatQty } from "@/lib/decimal";
 import { LOT_STATE_LABELS, LOT_STATE_TONES } from "../labels";
-import type { ExpiryAlertRow, LongTermRow, SafetyShortageRow } from "../queries";
+import type { ExpiryAlertRow, LongTermRow, SafetyShortageRow, ScrapDueRow } from "../queries";
 
 function Section({ title, description, count, empty, children, testId }: { title: string; description: string; count: number; empty: string; children: React.ReactNode; testId: string }) {
   return (
@@ -18,14 +18,16 @@ function Section({ title, description, count, empty, children, testId }: { title
   );
 }
 
-/** "주의 재고": 안전재고 부족 · 소비기한 임박/만료 · 장기재고. 조회할 때 오늘 날짜로 계산한다(저장된 상태가 아니다). */
+/** "주의 재고": 안전재고 부족 · 폐기 예정 · 소비기한 임박/만료 · 장기재고. 조회할 때 오늘 날짜로 계산한다(저장된 상태가 아니다). */
 export function StockAlerts({
   belowSafety,
   expiry,
+  scrapDue,
   longTerm,
   settings,
 }: {
   belowSafety: SafetyShortageRow[];
+  scrapDue: ScrapDueRow[];
   expiry: ExpiryAlertRow[];
   longTerm: LongTermRow[];
   settings: { expiryWarningDays: number; longTermDays: number };
@@ -45,6 +47,33 @@ export function StockAlerts({
                 <TD numeric>{formatQty(r.available)} {r.unit}</TD>
                 <TD numeric>{formatQty(r.safetyStock)}</TD>
                 <TD numeric className="font-medium text-danger">{formatQty(r.shortage)}</TD>
+              </TR>
+            ))}
+          </TBody>
+        </Table>
+      </Section>
+
+      <Section
+        title="폐기 예정"
+        description="소비기한이 지났거나 부적합으로 판정됐는데 재고가 남아 있는 LOT 입니다. 가용재고에서는 이미 빠져 있습니다. 폐기로 기록하면 목록에서 사라집니다."
+        count={scrapDue.length}
+        empty="폐기할 LOT 이 없습니다."
+        testId="alert-scrap-due"
+      >
+        <Table>
+          <THead>
+            <tr><TH>품목</TH><TH>LOT 번호</TH><TH>사유</TH><TH>소비기한</TH><TH numeric>수량</TH></tr>
+          </THead>
+          <TBody>
+            {scrapDue.map((r) => (
+              <TR key={r.lotId}>
+                <TD>{r.itemName}</TD>
+                <TD className="tabular-nums">{r.lotNo}</TD>
+                <TD>
+                  <Badge tone="danger">{r.cause === "rejected" ? "부적합" : `기한 ${r.daysOverdue ?? 0}일 지남`}</Badge>
+                </TD>
+                <TD className="tabular-nums">{r.expiresOn ?? "없음"}</TD>
+                <TD numeric>{formatQty(r.qty)} {r.unit}</TD>
               </TR>
             ))}
           </TBody>

@@ -16,7 +16,8 @@ import { isDateString } from "@/lib/clock";
 import type { Tx } from "@/lib/db";
 import { dec, formatQty, parseDecimal, toAmount, toQty } from "@/lib/decimal";
 import { UserError } from "@/lib/errors";
-import { currentReservationReader, type ReservationReader } from "./reservation";
+import { getIncompleteWorkOrderOfLot, listLotsWithOpenNonconformance } from "@/modules/production/queries";
+import { currentReservationReader, listReservingShipmentNos, type ReservationReader } from "./reservation";
 import { formatLotNo, isLotLabelShape, lotLabelValue, lotNoPrefix, nextLotSeq, suggestExpiresOn } from "./scan";
 import { LOT_STATUS_TARGETS } from "./labels";
 import type { ItemInput, WarehouseInput } from "./validators";
@@ -217,11 +218,11 @@ export async function lockItems(tx: Tx, itemIds: readonly number[]): Promise<Map
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-const balanceKey = (lotId: number, warehouseId: number): string => `${lotId}:${warehouseId}`;
+export const balanceKey = (lotId: number, warehouseId: number): string => `${lotId}:${warehouseId}`;
 const refKey = (moveType: string, table: string, id: number): string => `${moveType}|${table}|${id}`;
 
 /** (LOT, 창고)별 원장 합계. 품목 잠금을 얻은 뒤의 새 문장으로 불러야 한다. */
-async function readBalances(tx: Tx, lotIds: readonly number[]): Promise<Map<string, string>> {
+export async function readBalances(tx: Tx, lotIds: readonly number[]): Promise<Map<string, string>> {
   const ids = [...new Set(lotIds)];
   if (ids.length === 0) return new Map();
   const rows = await tx
@@ -374,8 +375,11 @@ export async function postMovement(
     const reserved = dec(await reservedByOthers(tx, { itemId: entry.itemId, lotId: entry.lotId, warehouseId: entry.warehouseId, excludeRefs: entry.refs }));
     if (reserved.lt(0)) throw new Error("reservedByOthers 는 음수를 돌려줄 수 없습니다.");
     if (balance.minus(reserved).lt(needed)) {
+      // 어느 출고가 잡고 있는지와 푸는 방법을 함께 알려 준다(보류·만료된 LOT 을 폐기·조정하려는 사람이 다음에 할 일을 알 수 있게).
+      const holders = await listReservingShipmentNos(tx, { itemId: entry.itemId, lotId: entry.lotId, warehouseId: entry.warehouseId, excludeRefs: entry.refs });
+      const guide = holders.length > 0 ? ` 잡고 있는 출고: ${holders.join(", ")}. 출고 화면에서 그 출고를 "다시 할당"하거나 취소한 뒤 다시 시도해 주세요.` : "";
       throw new UserError(
-        `다른 출고에 잡힌 재고입니다. LOT ${lotNo}: 현재고 ${formatQty(balance)}, 다른 출고 할당 ${formatQty(reserved)}, 요청 ${formatQty(needed)}`,
+        `다른 출고에 잡힌 재고입니다. LOT ${lotNo}: 현재고 ${formatQty(balance)}, 다른 출고 할당 ${formatQty(reserved)}, 요청 ${formatQty(needed)}.${guide}`,
       );
     }
   }
@@ -439,6 +443,11 @@ export type NewLot = {
   note?: string | null;
   /** 직접 정한 LOT 번호. 없으면 {품목코드}-{YYMMDD}-{seq} 로 만든다. */
   lotNo?: string | null;
+  /**
+   * 생산 LOT 이면 그 생산지시(M7). origin 은 "production", 제조일자는 필수다(DB CHECK).
+   * (생산지시, 제조일자)당 LOT 은 1개뿐이므로(`lot_work_order_day_uq`) 부르기 전에 품목 잠금 아래에서 기존 LOT 을 먼저 찾는다.
+   */
+  workOrderId?: number | null;
 };
 
 export type CreatedLot = { id: number; itemId: number; lotNo: string; labelBarcode: string; manufacturedOn: string | null; expiresOn: string | null };
@@ -487,6 +496,7 @@ async function insertLot(tx: Tx, args: { actor: LedgerActor; itemRow: LockedItem
       origin: input.origin,
       supplierLotNo: input.supplierLotNo?.trim() || null,
       note: input.note?.trim() || null,
+      workOrderId: input.workOrderId ?? null,
       createdBy: actor?.id ?? null,
       createdAt: now,
       updatedAt: now,
@@ -702,10 +712,30 @@ export async function scrapStock(
  *
  * 품목 잠금(lockItems) 아래에서 바꾼다. 출고 후보를 고르는 쪽(할당·예약, M9)이 같은 품목 잠금 아래에서 LOT 상태를 읽으므로,
  * 잠금 없이 바꾸면 "방금 보류한 LOT" 이 동시에 진행 중인 할당에 잡힐 수 있다. 순서는 품목 → LOT 이다(반대로 잠그지 않는다).
+ *
+ * 출고 가능(released)으로 바꾸는 모든 길에서 미해결 품질 부적합(`is_pass = false and verified_at is null`)이 남은 LOT 을 거부한다
+ * (M7·M8 통합 때 붙임. 생산 쪽 잎 조회 `listLotsWithOpenNonconformance`). 부서장이 `/production`의 품질기록에서 확인(조치 메모)한 뒤에야 풀린다.
+ *
+ * 완료되지 않은 생산지시가 만든 LOT(격리 중)도 출고 가능으로 바꿀 수 없다(리뷰 D2). 풀리면 미검사 수량이 가용재고에 들어가고,
+ * 그 지시의 계획 수량이 생산예정에도 남아 필요수량에서 두 번 빠진다. 격리 해제는 `completeWorkOrder` 한 길뿐이다.
  */
+export const OPEN_NONCONFORMANCE_MESSAGE =
+  "확인하지 않은 품질 부적합 기록이 있는 LOT 은 출고 가능으로 바꿀 수 없습니다. 생산 화면의 품질기록에서 부적합을 먼저 확인해 주세요.";
+
+export const INCOMPLETE_WORK_ORDER_MESSAGE =
+  "생산지시가 완료되지 않은 LOT 은 출고 가능으로 바꿀 수 없습니다. 현장에서 생산지시를 완료하면 품질 기록에 따라 출고 가능 또는 보류로 바뀝니다.";
+
 export async function changeLotStatus(
   tx: Tx,
-  args: { actor: LedgerActor; lotId: number; status: LotStatus; reason: string; now: Date },
+  args: {
+    actor: LedgerActor;
+    lotId: number;
+    status: LotStatus;
+    reason: string;
+    now: Date;
+    /** `completeWorkOrder` 만 넘긴다: 지금 완료 처리 중인 생산지시의 id. 그 지시의 LOT 에 한해 "완료 전 해제 금지"를 건너뛴다. */
+    completingWorkOrderId?: number;
+  },
 ): Promise<void> {
   const reason = requireReason(args.reason);
   if (!(LOT_STATUS_TARGETS as readonly string[]).includes(args.status)) throw new UserError("바꿀 수 없는 상태입니다.");
@@ -715,6 +745,14 @@ export async function changeLotStatus(
   const [before] = await tx.select().from(lot).where(eq(lot.id, args.lotId)).for("update").limit(1);
   if (!before) throw new UserError("LOT 을 찾을 수 없습니다.");
   if (before.status === args.status) throw new UserError("이미 그 상태입니다.");
+  if (args.status === "released") {
+    // 완료되지 않은 생산지시의 LOT 은 여기서 풀 수 없다(보류·부적합으로 바꾸는 것은 된다). 품목 잠금 뒤에 지시를 읽는다.
+    const openOrder = await getIncompleteWorkOrderOfLot(args.lotId, tx);
+    if (openOrder && openOrder.id !== args.completingWorkOrderId) {
+      throw new UserError(`${INCOMPLETE_WORK_ORDER_MESSAGE} (생산지시 ${openOrder.woNo})`);
+    }
+    if ((await listLotsWithOpenNonconformance([args.lotId], tx)).has(args.lotId)) throw new UserError(OPEN_NONCONFORMANCE_MESSAGE);
+  }
   const [after] = await tx.update(lot).set({ status: args.status, updatedAt: args.now }).where(eq(lot.id, args.lotId)).returning();
   await writeAudit(tx, {
     actor: args.actor,
@@ -725,6 +763,22 @@ export async function changeLotStatus(
     after: { status: after.status },
     reason,
   });
+}
+
+/**
+ * LOT 단가 기록(생산지시 완료 때의 확정 원가). `lot.unit_cost` 를 고치는 길은 이것 하나다(입고 때의 단가는 createLot 이 적는다).
+ * 원장은 건드리지 않는다. 부르는 쪽이 그 품목을 `lockItems` 로 잠근 상태여야 한다(품목 → LOT 순서).
+ */
+export async function setLotUnitCost(
+  tx: Tx,
+  args: { actor: LedgerActor; lotId: number; unitCost: string | null; reason: string; now: Date },
+): Promise<void> {
+  const reason = requireReason(args.reason);
+  const [before] = await tx.select({ id: lot.id, unitCost: lot.unitCost }).from(lot).where(eq(lot.id, args.lotId)).for("update").limit(1);
+  if (!before) throw new UserError("LOT 을 찾을 수 없습니다.");
+  const unitCost = args.unitCost === null ? null : toAmount(args.unitCost);
+  await tx.update(lot).set({ unitCost, updatedAt: args.now }).where(eq(lot.id, args.lotId));
+  await writeAudit(tx, { actor: args.actor, action: "update", entityTable: "lot", entityId: args.lotId, before: { unitCost: before.unitCost }, after: { unitCost }, reason });
 }
 
 // ───────────────────────── BOM ─────────────────────────

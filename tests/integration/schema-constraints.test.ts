@@ -4,6 +4,7 @@ import { resetData, testDb } from "../helpers/db";
 
 /**
  * M1~M4 스키마의 DB 제약(스키마 차선이 고정한 것). service 가 실수해도 DB 가 막아야 하는 것만 본다.
+ * M5~M9 스키마(sales·production·shipping·finance)는 schema-constraints-m5-m9.test.ts.
  * 업무 규칙(음수 재고 거부, 선입선출 등)은 각 모듈의 service 통합 테스트가 맡는다.
  */
 async function run(query: SQL): Promise<void> {
@@ -304,14 +305,25 @@ describe("inventory", () => {
     await rejects(insert("shipment_issue", "shipment_pick", 7, "-1"), /stock_ledger_ref_uq/);
     // 줄이 다르거나, 문서 종류가 다르거나, 이동 유형이 다르면 충돌하지 않는다.
     await run(insert("shipment_issue", "shipment_pick", 8, "-1"));
-    await run(insert("shipment_issue", "sales_return_line", 7, "-1"));
-    await run(insert("sales_return", "shipment_pick", 7, "1"));
+    await run(insert("production_issue", "material_consumption", 7, "-1"));
+    await run(insert("sales_return", "sales_return_line", 7, "1"));
+    // 이동 유형과 짝이 아닌 원천 문서 테이블은 거부한다(LEDGER_REF_TABLES. 0006).
+    await rejects(insert("shipment_issue", "sales_return_line", 7, "-1"), /stock_ledger_ref_table_check/);
+    await rejects(insert("sales_return", "shipment_pick", 7, "1"), /stock_ledger_ref_table_check/);
+    await rejects(insert("scrap", "sales_return_line", 9, "-1"), /stock_ledger_ref_table_check/);
+    await rejects(insert("adjust", "stock_count", 1, "1"), /stock_ledger_ref_table_check/);
+    for (const [moveType, refTable, qty] of [
+      ["production_receipt", "production_result", "1"],
+      ["purchase_receipt", "purchase_receipt", "1"],
+    ]) {
+      await run(insert(moveType, refTable, 1, qty));
+    }
     // 원천 문서가 없는 이동(기초재고·조정·창고 이동 한 쌍)은 몇 번이든 들어간다.
     await run(insert("opening", null, null, "10"));
     await run(insert("opening", null, null, "10"));
     await run(insert("transfer_out", null, null, "-3"));
     await run(insert("transfer_in", null, null, "3"));
-    expect(await count("stock_ledger")).toBe(9);
+    expect(await count("stock_ledger")).toBe(11);
   });
 
   it("stock_ledger 는 추가 전용: UPDATE·DELETE 는 트리거가 거부하고 행은 그대로다", async () => {

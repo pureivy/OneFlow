@@ -45,24 +45,24 @@ export const OFFICE_NAV: readonly NavItem[] = [
   { href: "/today", label: "오늘 업무", icon: "today", milestone: "M3", enabled: true, permission: "task.do", primary: true },
   { href: "/tasks", label: "업무", icon: "tasks", milestone: "M3", enabled: true, permission: "task.view" },
   { href: "/duties", label: "조직·직무", icon: "duties", milestone: "M2", enabled: true, permission: "duty.view" },
-  { href: "/orders", label: "발주", icon: "orders", milestone: "M5", enabled: false, primary: true },
-  { href: "/production", label: "생산", icon: "production", milestone: "M6", enabled: false },
+  { href: "/orders", label: "발주", icon: "orders", milestone: "M5", enabled: true, permission: "order.view", primary: true },
+  { href: "/production", label: "생산", icon: "production", milestone: "M6", enabled: true, permission: "production.view" },
   { href: "/inventory", label: "재고", icon: "inventory", milestone: "M4", enabled: true, permission: "inventory.view", primary: true },
-  { href: "/shipments", label: "출고", icon: "shipments", milestone: "M9", enabled: false },
+  { href: "/shipments", label: "출고", icon: "shipments", milestone: "M9", enabled: true, permission: "shipment.view" },
   { href: "/finance", label: "재무", icon: "finance", milestone: "M10", enabled: false, permission: "view_amount" },
   { href: "/reports", label: "보고", icon: "reports", milestone: "M12", enabled: false },
   { href: "/company", label: "회사정보", icon: "company", milestone: "M1", enabled: true, permission: "company.view" },
   { href: "/master", label: "기준정보", icon: "master", milestone: "M0", enabled: true, permission: "master.view", primary: true },
-  { href: "/labels", label: "라벨", icon: "labels", milestone: "M8", enabled: false, permission: "label.print" },
+  { href: "/labels", label: "라벨", icon: "labels", milestone: "M8", enabled: true, permission: "label.print" },
   { href: "/settings", label: "설정", icon: "settings", milestone: "M0", enabled: true, permission: "settings.password", primary: true },
 ];
 
 /** 현장 패드 홈의 큰 타일 */
 export const FLOOR_NAV: readonly NavItem[] = [
-  { href: "/floor/production", label: "생산", icon: "production", milestone: "M7", enabled: false, permission: "floor.use" },
-  { href: "/floor/receive", label: "입고", icon: "receive", milestone: "M8", enabled: false, permission: "floor.use" },
-  { href: "/floor/ship", label: "출고", icon: "shipments", milestone: "M9", enabled: false, permission: "floor.use" },
-  { href: "/floor/stock", label: "재고 조회", icon: "stock", milestone: "M8", enabled: false, permission: "floor.use" },
+  { href: "/floor/production", label: "생산", icon: "production", milestone: "M7", enabled: true, permission: "floor.use" },
+  { href: "/floor/receive", label: "입고", icon: "receive", milestone: "M8", enabled: true, permission: "floor.use" },
+  { href: "/floor/ship", label: "출고", icon: "shipments", milestone: "M9", enabled: true, permission: "floor.use" },
+  { href: "/floor/stock", label: "재고 조회", icon: "stock", milestone: "M8", enabled: true, permission: "floor.use" },
 ];
 
 /** 클라이언트 컴포넌트로 넘기는 최소 형태 */

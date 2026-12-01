@@ -21,8 +21,15 @@ import {
   setWarehouseActive,
   transferStock,
 } from "./service";
+import { applyStocktake, receivePurchase, saveInventorySettings } from "./operations";
+import { newPadRequestId, withPadRequest } from "./pad-request";
 import { isExpiredOn } from "./scan";
 import {
+  inventorySettingsSchema,
+  purchaseReceiptSchema,
+  receiptLinesSchema,
+  stocktakeLinesSchema,
+  stocktakeSchema,
   adjustStockSchema,
   bomLinesSchema,
   bomSchema,
@@ -177,5 +184,66 @@ export async function saveBomAction(_prev: ActionResult | null, formData: FormDa
     const saved = await withTx((tx) => saveBom(tx, { actor: user, input: { ...head, lines }, now: at }));
     revalidatePath("/inventory");
     return { ok: true, message: `BOM ${saved.versionNo}번째 버전을 저장했습니다.` };
+  });
+}
+
+// ───────────────────────── 재고 운영(M8, 사무 화면) ─────────────────────────
+
+/**
+ * 구매 입고(사무 화면). 패드 입고(floor-actions.ts 의 floorReceiveAction)와 같은 service(receivePurchase)를 쓴다.
+ * 현장 단말 계정도 inventory.edit 를 갖지만 PIN 작업자 확인이 없으므로 이 액션은 막는다.
+ * 같은 요청 번호가 다시 오면(두 번 누름·재전송) 다시 입고하지 않고 처음 결과를 돌려준다.
+ */
+export async function registerPurchaseReceiptAction(
+  _prev: ActionResult<{ nextRequestId: string }> | null,
+  formData: FormData,
+): Promise<ActionResult<{ nextRequestId: string }>> {
+  return runAction(async () => {
+    const user = await requireActionUser("inventory.edit");
+    if (user.role === "floor") throw new ForbiddenError();
+    const { lines: raw, ...head } = purchaseReceiptSchema.parse(formToObject(formData));
+    const lines = parseLines(receiptLinesSchema, raw);
+    const [at, todayStr] = [await now(), await today()];
+    const { result } = await withTx((tx) =>
+      withPadRequest(
+        tx,
+        head.requestId,
+        "office.receive",
+        () => receivePurchase(tx, { actor: user, partnerId: head.partnerId, lines, canSetPrice: can(user, "view_amount"), note: head.note, today: todayStr, now: at }),
+        { userId: user.id },
+      ),
+    );
+    revalidatePath("/inventory");
+    revalidatePath("/labels");
+    const expired = result.lines.filter((l) => isExpiredOn(l.expiresOn, todayStr)).length;
+    const note = expired > 0 ? ` 이 중 ${expired}건은 소비기한이 이미 지나 가용재고에 들어가지 않습니다.` : "";
+    return { ok: true, message: `${result.receiptNo}: ${result.lines.length}건을 입고했습니다.${note}`, data: { nextRequestId: newPadRequestId() } };
+  });
+}
+
+/** 실사 조정: 입력한 실사 수량과 저장 순간의 시스템 수량의 차이만 조정 줄로 쓴다(화면이 보여 준 수량은 받지 않는다). */
+export async function stocktakeAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("inventory.adjust");
+    const { lines: raw, reason } = stocktakeSchema.parse(formToObject(formData));
+    const lines = parseLines(stocktakeLinesSchema, raw);
+    const at = await now();
+    const result = await withTx((tx) => applyStocktake(tx, { actor: user, lines, reason, now: at }));
+    revalidatePath("/inventory");
+    if (result.adjusted.length === 0) return { ok: true, message: `입력한 ${result.unchanged}건 모두 시스템 수량과 같아 조정하지 않았습니다.` };
+    return { ok: true, message: `${result.adjusted.length}건을 조정했습니다.${result.unchanged > 0 ? ` ${result.unchanged}건은 차이가 없습니다.` : ""}` };
+  });
+}
+
+/** 재고 기준 일수(소비기한 임박·장기재고). 조정 권한자(대표, 물류·생산·관리 부서장)가 /settings 에서 바꾼다. */
+export async function saveInventorySettingsAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("inventory.adjust");
+    const input = inventorySettingsSchema.parse(formToObject(formData));
+    await withTx((tx) => saveInventorySettings(tx, { actor: user, ...input }));
+    revalidatePath("/settings");
+    revalidatePath("/inventory");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "재고 기준 일수를 저장했습니다." };
   });
 }

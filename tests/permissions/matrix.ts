@@ -85,6 +85,10 @@ export const PAGE_MATRIX: Record<string, PageRule> = {
   // M4 재고: inventory.view 는 사무 전원. 현장 단말은 사무 화면 대신 /floor 로 간다.
   "/inventory": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/settings": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M5 발주: order.view 는 사무 전원(현장 단말 불가). "영업 진행" 탭과 금액 열은 화면 안에서 lead.view·view_amount 로 가른다.
+  "/orders": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M6 생산계획·지시: production.view 는 사무 전원. 등록·수정 버튼은 화면 안에서 production.plan 으로 가른다.
+  "/production": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   // M2 조직·직무: duty.view(사무 전원). 동적 구간의 sample 은 기본 시드의 첫 직무·첫 매뉴얼이다.
   "/duties": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/duties/[id]": { sample: "/duties/1", expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
@@ -93,6 +97,15 @@ export const PAGE_MATRIX: Record<string, PageRule> = {
   "/today": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/tasks": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/floor": { expect: row<PageOutcome>({ anon: "→/login", office: "→/dashboard", floor: "ok" }) },
+  // M8 재고 운영: 패드 화면은 PIN 으로 확인된 작업자만(작업자가 없으면 작업자 선택 화면 /floor 로). 라벨은 label.print(사무 전원).
+  "/floor/receive": { expect: row<PageOutcome>({ anon: "→/login", office: "→/dashboard", floor: "→/floor", "floor+worker": "ok" }) },
+  "/floor/stock": { expect: row<PageOutcome>({ anon: "→/login", office: "→/dashboard", floor: "→/floor", "floor+worker": "ok" }) },
+  // M7 패드 생산: PIN 으로 확인된 작업자만(작업자가 없으면 작업자 선택 화면 /floor 로).
+  "/floor/production": { expect: row<PageOutcome>({ anon: "→/login", office: "→/dashboard", floor: "→/floor", "floor+worker": "ok" }) },
+  "/labels": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M9 출고·물류: shipment.view 는 사무 전원. 계획·반품 버튼은 화면 안에서 shipment.plan·return.manage 로 가른다. 패드 출고는 PIN 작업자만.
+  "/shipments": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  "/floor/ship": { expect: row<PageOutcome>({ anon: "→/login", office: "→/dashboard", floor: "→/floor", "floor+worker": "ok" }) },
 };
 
 // ── Route Handler ───────────────────────────────────────────────────────────
@@ -109,6 +122,11 @@ export const HANDLER_MATRIX: Record<string, HandlerRule> = {
   "GET /api/company/profile.pdf": { expect: row<number>({ anon: 401, office: 200, floor: 403 }) },
   // 첨부 파일 서빙. 표에서는 없는 키로 요청한다(로그인 401 → 첨부 없음 404).
   // 첨부별 조회 권한(owner_table)과 실제 파일 응답은 tests/integration/company.test.ts 가 확인한다.
+  // 거래명세서 PDF: view_amount(대표, 관리·영업). 표에서는 없는 출고로 요청한다(401 → 403 → 404). 실제 PDF 는 E2E(ship.floor)와 통합 테스트가 본다.
+  "GET /api/shipments/[id]/statement.pdf": {
+    sample: "/api/shipments/999999999/statement.pdf",
+    expect: row<number>({ anon: 401, office: 404, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
+  },
   "GET /api/files/[...key]": { sample: "/api/files/none/00000000-0000-4000-8000-000000000000.png", expect: row<number>({ anon: 401, office: 404, floor: 404 }) },
 };
 
@@ -153,6 +171,28 @@ const LEADER_ENTRY = row<ActionOutcome>({
 });
 /** handover.write 의 진입 권한 = 사무 전원. "담당자 본인만"은 service 가 검사한다(tests/integration/duties.test.ts). */
 const OFFICE_ENTRY = row<ActionOutcome>({ anon: "→/login", office: "pass", floor: "forbidden" });
+
+/** order.edit / lead.edit = 대표, 영업 부서장·직원(+시스템 관리자). 관리 부서장도 시스템 관리자가 아니면 못 한다. */
+const SALES_EDIT = row<ActionOutcome>({
+  anon: "→/login",
+  office: "forbidden",
+  floor: "forbidden",
+  ceo: "pass",
+  "manager:sales": "pass",
+  "staff:sales": "pass",
+  "manager:admin": "pass",
+});
+
+/** production.plan = 대표, 생산 부서장·직원(+시스템 관리자). 현장 단말은 계획을 만들지 못한다. */
+const PRODUCTION_PLAN = row<ActionOutcome>({
+  anon: "→/login",
+  office: "forbidden",
+  floor: "forbidden",
+  ceo: "pass",
+  "manager:production": "pass",
+  "staff:production": "pass",
+  "manager:admin": "pass",
+});
 
 /** 키는 "프로젝트 루트 기준 파일 경로#함수 이름" */
 export const ACTION_MATRIX: Record<string, ActionRule> = {
@@ -221,6 +261,66 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
       "manager:admin(일반)": "pass",
     }),
   },
+  // M8 재고 운영(사무): 구매 입고 = inventory.edit(현장 단말은 거부), 실사 조정·재고 기준 일수 = inventory.adjust
+  "src/modules/inventory/actions.ts#registerPurchaseReceiptAction": {
+    note: "inventory.edit(물류·생산·관리 부서장·직원). 현장 단말의 입고는 PIN 작업자가 필요한 패드 액션(floorReceiveAction)으로만 한다",
+    expect: row<ActionOutcome>({
+      anon: "→/login",
+      office: "pass",
+      floor: "forbidden",
+      "manager:sales": "forbidden",
+      "staff:sales": "forbidden",
+    }),
+  },
+  "src/modules/inventory/actions.ts#stocktakeAction": { expect: STOCK_LEADERS },
+  "src/modules/inventory/actions.ts#saveInventorySettingsAction": { expect: STOCK_LEADERS },
+  // M8 재고 운영(패드): requireFloorWorker — 단말 계정 + PIN 으로 확인된 작업자만. 폐기의 승인자 PIN 은 service 통합 테스트가 본다.
+  "src/modules/inventory/floor-actions.ts#floorReceiveAction": {
+    expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }),
+  },
+  "src/modules/inventory/floor-actions.ts#floorTransferAction": {
+    expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }),
+  },
+  "src/modules/inventory/floor-actions.ts#floorAdjustAction": {
+    expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }),
+  },
+  "src/modules/inventory/floor-actions.ts#floorScrapAction": {
+    expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }),
+  },
+  // M7 생산 실적(패드): requireFloorWorker + production.record — 단말 계정 + PIN 으로 확인된 작업자만. 사무 계정은 패드 액션을 쓰지 못한다.
+  "src/modules/production/floor-actions.ts#floorStartWorkOrderAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/production/floor-actions.ts#floorRegisterResultAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/production/floor-actions.ts#floorRecordQcAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/production/floor-actions.ts#floorCompleteWorkOrderAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/production/floor-actions.ts#floorScanMaterialAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  // M7 품질 확인·점검 항목 관리: qc.verify = 대표, 생산·관리 부서장(+시스템 관리자)
+  "src/modules/production/result-actions.ts#verifyQcRecordAction": {
+    expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:production": "pass", "manager:admin": "pass", "manager:admin(일반)": "pass" }),
+  },
+  "src/modules/production/result-actions.ts#saveQcCheckAction": {
+    expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:production": "pass", "manager:admin": "pass", "manager:admin(일반)": "pass" }),
+  },
+  "src/modules/production/result-actions.ts#setQcCheckActiveAction": {
+    expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:production": "pass", "manager:admin": "pass", "manager:admin(일반)": "pass" }),
+  },
+  "src/modules/production/result-actions.ts#saveLaborRateAction": {
+    note: "표준 가공비 단가는 금액이라 view_amount(대표, 관리·영업 부서의 사무 계정)",
+    expect: row<ActionOutcome>({
+      anon: "→/login",
+      office: "forbidden",
+      floor: "forbidden",
+      ceo: "pass",
+      "manager:sales": "pass",
+      "staff:sales": "pass",
+      "manager:admin": "pass",
+      "manager:admin(일반)": "pass",
+      "staff:admin": "pass",
+    }),
+  },
+  // M7 현장 단말 계정 관리: user.manage = 대표(+시스템 관리자)
+  "src/modules/org/terminal-actions.ts#setTerminalActiveAction": { expect: USER_MANAGE },
+  "src/modules/org/terminal-actions.ts#revokeTerminalSessionsAction": { expect: USER_MANAGE },
+  "src/modules/org/terminal-actions.ts#resetTerminalPasswordAction": { expect: USER_MANAGE },
   "src/modules/org/actions.ts#saveDepartmentAction": { expect: MASTER_EDIT },
   "src/modules/org/actions.ts#setDepartmentActiveAction": { expect: MASTER_EDIT },
   "src/modules/org/actions.ts#saveEmployeeAction": { expect: MASTER_EDIT },
@@ -278,4 +378,28 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   // 알림 읽음 처리 = dashboard.view(사무 전원). 자기 알림만 바뀐다(service 가 recipient_user_id 로 좁힌다).
   "src/modules/notification/actions.ts#markNotificationReadAction": { expect: OFFICE_ENTRY },
   "src/modules/notification/actions.ts#markAllNotificationsReadAction": { expect: OFFICE_ENTRY },
+  // M5 발주: 등록·변경·취소 = order.edit, 영업 진행 = lead.edit (둘 다 영업 부서장·직원 + 대표·시스템 관리자). 조회(order.view)는 사무 전원.
+  "src/modules/orders/actions.ts#createOrderAction": { expect: SALES_EDIT },
+  "src/modules/orders/actions.ts#updateOrderAction": { expect: SALES_EDIT },
+  "src/modules/orders/actions.ts#cancelOrderAction": { expect: SALES_EDIT },
+  "src/modules/orders/actions.ts#saveLeadAction": { expect: SALES_EDIT },
+  // M6 생산계획·지시: 등록·수정·확정·취소 모두 production.plan
+  "src/modules/production/actions.ts#createWorkOrderAction": { expect: PRODUCTION_PLAN },
+  "src/modules/production/actions.ts#updateWorkOrderAction": { expect: PRODUCTION_PLAN },
+  "src/modules/production/actions.ts#releaseWorkOrderAction": { expect: PRODUCTION_PLAN },
+  "src/modules/production/actions.ts#cancelWorkOrderAction": { expect: PRODUCTION_PLAN },
+  // M9 출고·물류(사무): 출고계획 등록·정보·다시 할당·취소 = shipment.plan(물류 부서장·직원 + 대표·시스템 관리자). 확정은 패드에서만 한다.
+  "src/modules/shipping/actions.ts#createShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
+  "src/modules/shipping/actions.ts#saveShipmentInfoAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
+  "src/modules/shipping/actions.ts#reallocateShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
+  "src/modules/shipping/actions.ts#cancelShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
+  // 반품·교환 접수·입고 확인·검수 = return.manage(물류·영업 부서장·직원 + 대표·시스템 관리자)
+  "src/modules/shipping/actions.ts#createReturnAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass", "manager:sales": "pass", "staff:sales": "pass" }) },
+  "src/modules/shipping/actions.ts#receiveReturnAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass", "manager:sales": "pass", "staff:sales": "pass" }) },
+  "src/modules/shipping/actions.ts#inspectReturnAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass", "manager:sales": "pass", "staff:sales": "pass" }) },
+  // M9 패드 출고: requireFloorWorker + shipment.scan — 단말 계정 + PIN 으로 확인된 작업자만. 물류 사무 계정도 패드 액션은 쓰지 못한다.
+  "src/modules/shipping/floor-actions.ts#floorResolveShipScanAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/shipping/floor-actions.ts#floorPickAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/shipping/floor-actions.ts#floorResetPickAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/shipping/floor-actions.ts#floorConfirmShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
 };

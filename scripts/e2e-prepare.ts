@@ -22,7 +22,8 @@ run(async () => {
   process.env.DATABASE_URL = url;
   await resetDatabase(url);
   try {
-    await seedDemo(getDb(), seedOptionsFromEnv(E2E_START_NOW.slice(0, 10)));
+    // 최근 30일 이력(demo-history.ts)은 넣지 않는다: E2E 는 docs/plan.md 5절의 시작 재고에서 출발한다.
+    await seedDemo(getDb(), seedOptionsFromEnv(E2E_START_NOW.slice(0, 10)), { history: false });
     await setSetting(getDb(), TEST_NOW_KEY, E2E_START_NOW);
   } finally {
     await closeDb();

@@ -16,6 +16,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { amount, appUser, employee, item, qty, timestamps, warehouse } from "./master";
+// production.ts 와 서로 import 한다(lot.work_order_id ↔ production_result.lot_id). workOrder 는 테이블 설정 콜백 안에서만 쓴다.
+import { workOrder } from "./production";
 
 /**
  * M4 재고 원장.
@@ -55,12 +57,27 @@ export const MOVE_TYPES = [
 export type MoveType = (typeof MOVE_TYPES)[number];
 
 /**
+ * 원천 문서가 있는 이동 유형과 그 줄 단위 테이블(원장의 ref_table 값). ref_id 는 그 테이블의 id(integer)다.
+ * 이 짝이 아닌 (move_type, ref_table) 은 DB 가 거부한다(`stock_ledger_ref_table_check`). 여기 없는 이동 유형
+ * (기초재고·조정·폐기·창고 이동)은 ref 를 비운다. 한 줄 행은 원장 한 줄과 1:1 이다(`stock_ledger_ref_uq`).
+ */
+export const LEDGER_REF_TABLES = {
+  production_issue: "material_consumption",
+  production_receipt: "production_result",
+  shipment_issue: "shipment_pick",
+  purchase_receipt: "purchase_receipt",
+  sales_return: "sales_return_line",
+} as const satisfies Partial<Record<MoveType, string>>;
+export type LedgerRefMoveType = keyof typeof LEDGER_REF_TABLES;
+
+/**
  * LOT. 모든 품목을 LOT 로 관리한다.
  * - lot_no: 사람이 읽는 번호(품목 안에서 유니크).
  * - label_barcode: 라벨에 찍는 값(숫자만, 전체 LOT 에서 유니크). 스캔은 이 값으로 LOT 을 찾는다.
  * - 만료는 상태가 아니다(expires_on < asOf 로 계산).
  * - unit_cost: 기초재고·구매는 입고 단가, 생산은 지시 완료 때 1회 확정.
- * - 생산지시 연결(work_order_id)은 M7 에서 추가한다.
+ * - work_order_id: 생산 LOT 이면 그 생산지시. 생산 LOT 은 (생산지시, 제조일자)당 1개다(`lot_work_order_day_uq`).
+ *   같은 지시·같은 제조일자의 실적은 같은 LOT 에 쌓는다.
  */
 export const lot = pgTable(
   "lot",
@@ -81,10 +98,19 @@ export const lot = pgTable(
     /** 공급처가 붙인 LOT 번호 */
     supplierLotNo: text("supplier_lot_no"),
     note: text("note"),
+    workOrderId: integer("work_order_id"),
     createdBy: integer("created_by").references(() => appUser.id),
     ...timestamps,
   },
   (t) => [
+    foreignKey({ name: "lot_work_order_fk", columns: [t.workOrderId], foreignColumns: [workOrder.id] }),
+    uniqueIndex("lot_work_order_day_uq")
+      .on(t.workOrderId, t.manufacturedOn)
+      .where(sql`${t.workOrderId} is not null`),
+    check(
+      "lot_work_order_check",
+      sql`${t.workOrderId} is null or (${t.origin} = 'production' and ${t.manufacturedOn} is not null)`,
+    ),
     uniqueIndex("lot_item_lot_no_uq").on(t.itemId, t.lotNo),
     // stock_ledger 의 (lot_id, item_id) 복합 FK 가 가리키는 키: 원장의 품목과 LOT 의 품목이 어긋날 수 없다.
     unique("lot_id_item_uq").on(t.id, t.itemId),
@@ -143,6 +169,11 @@ export const stockLedger = pgTable(
       sql`${t.moveType} in ('opening','purchase_receipt','production_receipt','sales_return','transfer_in','production_issue','shipment_issue','transfer_out','scrap','adjust')`,
     ),
     check("stock_ledger_ref_check", sql`(${t.refTable} is null) = (${t.refId} is null)`),
+    // LEDGER_REF_TABLES 와 같은 짝만 허용한다.
+    check(
+      "stock_ledger_ref_table_check",
+      sql`${t.refTable} is null or (${t.moveType}, ${t.refTable}) in (('production_issue','material_consumption'),('production_receipt','production_result'),('shipment_issue','shipment_pick'),('purchase_receipt','purchase_receipt'),('sales_return','sales_return_line'))`,
+    ),
     uniqueIndex("stock_ledger_ref_uq")
       .on(t.moveType, t.refTable, t.refId)
       .where(sql`${t.refId} is not null`),
@@ -172,6 +203,8 @@ export const bom = pgTable(
   },
   (t) => [
     uniqueIndex("bom_item_version_uq").on(t.itemId, t.versionNo),
+    // work_order 의 (bom_id, item_id) 복합 FK 가 가리키는 키: 생산지시의 BOM 은 그 품목의 BOM 이어야 한다.
+    unique("bom_id_item_uq").on(t.id, t.itemId),
     uniqueIndex("bom_active_per_item_uq")
       .on(t.itemId)
       .where(sql`${t.isActive}`),

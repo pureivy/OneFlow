@@ -1,4 +1,5 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type APIResponse, type Page } from "@playwright/test";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { config as loadEnv } from "dotenv";
 import { Client } from "pg";
 import { e2eDatabaseUrl } from "../helpers/env";
@@ -136,4 +137,27 @@ export async function expectFloorTargets(page: Page, minPx = 64): Promise<void> 
     expect(target.height, `"${target.label}" 높이`).toBeGreaterThanOrEqual(minPx);
     expect(target.width, `"${target.label}" 너비`).toBeGreaterThanOrEqual(minPx);
   }
+}
+
+/** PDF 응답의 글자를 공백 없이 이어 붙인다(줄·쪽에서 잘리므로 비교할 문구도 공백을 지워서 본다). */
+export async function pdfTextOf(response: APIResponse): Promise<string> {
+  const loading = getDocument({ data: new Uint8Array(await response.body()) });
+  try {
+    const doc = await loading.promise;
+    let text = "";
+    for (let pageNo = 1; pageNo <= doc.numPages; pageNo += 1) {
+      const content = await (await doc.getPage(pageNo)).getTextContent();
+      text += content.items.map((item) => ("str" in item ? item.str : "")).join("");
+    }
+    return text.normalize("NFC").replace(/\s+/g, "");
+  } finally {
+    await loading.destroy();
+  }
+}
+
+/** 스캐너 흉내: 입력란 밖을 한 번 누른 뒤 글자를 치고 Enter (use-scanner 가 문서 keydown 을 모은다). */
+export async function scan(page: Page, code: string): Promise<void> {
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.type(code);
+  await page.keyboard.press("Enter");
 }

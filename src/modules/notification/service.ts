@@ -9,7 +9,7 @@ import type { Tx } from "@/lib/db";
  * - 받는 사람은 계정(app_user)이다. 직무에 보내려면 호출하는 쪽이 `resolveResponsible` 로 그 시점의 책임자를 찾아 계정을 넘긴다.
  * - 알림 자체는 감사 로그를 남기지 않는다(알림을 만든 업무 행이 감사 로그에 있다). 읽음 처리도 남기지 않는다.
  */
-export const NOTIFICATION_KINDS = ["task_directive", "handover"] as const;
+export const NOTIFICATION_KINDS = ["task_directive", "handover", "order_change"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 export type NotifyInput = {

@@ -36,6 +36,34 @@
       "when": 1796126541822,
       "tag": "0004_stock_ledger_non_negative",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796128141950,
+      "tag": "0005_bom_id_item_uq",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796129027697,
+      "tag": "0006_m5_m9_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796129028004,
+      "tag": "0007_sales_order_change_append_only",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796165793898,
+      "tag": "0008_work_order_cancel_reason",
+      "breakpoints": true
     }
   ]
 }

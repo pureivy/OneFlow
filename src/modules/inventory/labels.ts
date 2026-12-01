@@ -35,3 +35,6 @@ export const MOVE_TYPE_LABELS: Record<MoveType, string> = {
   scrap: "폐기",
   adjust: "조정",
 };
+
+/** 라벨 인쇄에서 LOT 하나당 찍을 수 있는 최대 장수(서버 페이지와 클라이언트 선택 화면이 함께 쓴다) */
+export const MAX_LABEL_COPIES = 10;

@@ -1,0 +1,1 @@
+ALTER TABLE "bom" ADD CONSTRAINT "bom_id_item_uq" UNIQUE("id","item_id");

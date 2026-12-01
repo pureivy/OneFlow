@@ -51,6 +51,24 @@ export type Action =
   | "inventory.adjust" // 조정·폐기·LOT 보류/해제
   | "bom.edit"
   | "label.print"
+  // M5 발주·영업 진행
+  | "order.view" // 발주 현황 보드·발주 상세(사무 전원. 현장 단말 불가). 금액은 view_amount 가 따로 가른다
+  | "order.edit" // 발주 등록·변경·취소, 거래처별 판매 단가
+  | "lead.view" // 영업 진행 조회(예상 금액이 있어 view_amount 와 같은 범위)
+  | "lead.edit" // 영업 진행 등록·수정
+  // M6~M7 생산
+  | "production.view" // 생산계획·지시·실적·품질기록 조회(사무 전원)
+  | "production.plan" // 생산계획·지시 등록·변경·취소·완료
+  | "production.record" // 생산 실적·투입·작업시간·품질 점검 기록 등록(생산 사무 + 현장 단말의 작업자 서브세션)
+  | "qc.verify" // 품질 기록 확인(부서장)·품질 보류 LOT 해제·점검 항목 관리
+  // M8 재고 운영(현장)
+  | "floor.inventory" // 패드의 입고·이동·조정·폐기 등록(현장 단말의 작업자 서브세션 + 물류·생산 사무)
+  | "inventory.scrap.approve" // 폐기 승인(부서장 이상). 패드 폐기는 승인자의 PIN 확인이 있어야 기록된다
+  // M9 출고·물류
+  | "shipment.view" // 출고계획·출고 내역·배송 조회(사무 전원)
+  | "shipment.plan" // 출고계획 등록·변경·취소·확정, 배송 정보
+  | "shipment.scan" // 출고 스캔·패드 확정(현장 단말의 작업자 서브세션 + 물류 사무)
+  | "return.manage" // 반품·교환 접수·입고·검수
   // 현장 패드
   | "floor.use";
 
@@ -93,6 +111,24 @@ export const PERMISSIONS: Record<Action, Rule> = {
   "inventory.adjust": { roles: LEADERS, functions: ["logistics", "production", "admin"] },
   "bom.edit": { roles: LEADERS, functions: ["production", "admin"] },
   "label.print": { roles: ["ceo", "manager", "staff", "floor"] },
+
+  "order.view": { roles: OFFICE },
+  "order.edit": { roles: OFFICE, functions: ["sales"] },
+  "lead.view": { roles: OFFICE, functions: ["sales", "admin"] },
+  "lead.edit": { roles: OFFICE, functions: ["sales"] },
+
+  "production.view": { roles: OFFICE },
+  "production.plan": { roles: OFFICE, functions: ["production"] },
+  "production.record": { roles: ["manager", "staff", "floor"], functions: ["production"] },
+  "qc.verify": { roles: LEADERS, functions: ["production", "admin"] },
+
+  "floor.inventory": { roles: ["manager", "staff", "floor"], functions: ["logistics", "production"] },
+  "inventory.scrap.approve": { roles: LEADERS, functions: ["logistics", "production", "admin"] },
+
+  "shipment.view": { roles: OFFICE },
+  "shipment.plan": { roles: OFFICE, functions: ["logistics"] },
+  "shipment.scan": { roles: ["manager", "staff", "floor"], functions: ["logistics"] },
+  "return.manage": { roles: OFFICE, functions: ["logistics", "sales"] },
 
   "floor.use": { roles: ["floor"], exact: true },
 };

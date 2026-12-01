@@ -138,7 +138,7 @@ export function compareFefo(a: DateSortable, b: DateSortable): number {
 type BalanceFilter = { itemIds?: readonly number[]; warehouseId?: number | null; lotIds?: readonly number[] };
 
 /** (LOT, 창고)별 현재고(0 인 조합은 제외)와 LOT 정보. 모든 재고 조회의 바탕이다. */
-async function loadLotBalances(filter: BalanceFilter, db: DbOrTx) {
+export async function loadLotBalances(filter: BalanceFilter, db: DbOrTx) {
   const conditions: (SQL | undefined)[] = [];
   if (filter.itemIds) {
     if (filter.itemIds.length === 0) return [];
@@ -416,7 +416,7 @@ export type LotAlertRow = {
   qty: string;
 };
 
-async function lotRowsWithStock(db: DbOrTx): Promise<LotAlertRow[]> {
+export async function lotRowsWithStock(db: DbOrTx): Promise<LotAlertRow[]> {
   const balances = await loadLotBalances({}, db);
   if (balances.length === 0) return [];
   const items = await db.select({ id: item.id, code: item.code, name: item.name, unit: item.unit }).from(item).where(inArray(item.id, [...new Set(balances.map((b) => b.itemId))]));
@@ -482,15 +482,38 @@ export async function listLongTermStock(asOf: string, days: number, db: DbOrTx =
   return out.sort((a, b) => (a.firstInOn < b.firstInOn ? -1 : a.firstInOn > b.firstInOn ? 1 : a.lotId - b.lotId));
 }
 
-/** "주의 재고" 탭 한 벌: 부족·임박(만료 포함)·장기. 저장하지 않고 조회할 때 계산한다. */
+export type ScrapDueRow = LotAlertRow & { state: LotState; cause: "expired" | "rejected"; daysOverdue: number | null };
+
+/**
+ * 폐기 예정(M8 에서 정함): 재고가 남아 있는 LOT 중 **소비기한이 지났거나(asOf 기준) 부적합(rejected)인 것**.
+ * 둘 다 다시 쓸 수 없어 폐기로 털어야 하는 재고다. 임박(아직 기한 안)은 여기에 넣지 않는다 — 그것은 listExpiryAlerts 가 보여 준다.
+ * 현황판 "주의 필요"의 "폐기 예정"과 /inventory 주의 재고의 같은 이름 구역이 이 함수 하나를 쓴다.
+ */
+export async function listScrapDue(asOf: string, db: DbOrTx = getDb()): Promise<ScrapDueRow[]> {
+  return (await lotRowsWithStock(db))
+    .filter((l) => l.status === "rejected" || isExpired(l.expiresOn, asOf))
+    .map((l) => {
+      const expired = isExpired(l.expiresOn, asOf);
+      return {
+        ...l,
+        state: lotState(l, asOf),
+        cause: l.status === "rejected" ? ("rejected" as const) : ("expired" as const),
+        daysOverdue: expired && l.expiresOn !== null ? diffDays(l.expiresOn, asOf) : null,
+      };
+    })
+    .sort((a, b) => compareFefo(a, b));
+}
+
+/** "주의 재고" 탭 한 벌: 부족·임박(만료 포함)·폐기 예정·장기. 저장하지 않고 조회할 때 계산한다. */
 export async function getStockAlerts(asOf: string, db: DbOrTx = getDb()) {
   const settings = await getInventorySettings(db);
-  const [belowSafety, expiry, longTerm] = await Promise.all([
+  const [belowSafety, expiry, scrapDue, longTerm] = await Promise.all([
     listBelowSafetyStock(asOf, db),
     listExpiryAlerts(asOf, settings.expiryWarningDays, db),
+    listScrapDue(asOf, db),
     listLongTermStock(asOf, settings.longTermDays, db),
   ]);
-  return { settings, belowSafety, expiry, longTerm };
+  return { settings, belowSafety, expiry, scrapDue, longTerm };
 }
 
 // ───────────────────────── 입출고 내역 ─────────────────────────

@@ -8,7 +8,7 @@ import { testDb } from "../helpers/db";
 import { testDatabaseUrl } from "../helpers/env";
 
 /**
- * 지금까지의 마이그레이션이 만드는 테이블 전체(CLAUDE.md "테이블 목록"의 M0~M4 분).
+ * 지금까지의 마이그레이션이 만드는 테이블 전체(CLAUDE.md "테이블 목록"의 M0~M9 분. finance.ts 는 purchase_receipt 만).
  * 정확히 이 집합이어야 한다. 표에 없는 테이블이 끼어들면 실패한다.
  */
 const TABLES = [
@@ -49,6 +49,28 @@ const TABLES = [
   "lot",
   "pad_request",
   "stock_ledger",
+  // sales.ts (M5)
+  "partner_item_price",
+  "sales_lead",
+  "sales_order",
+  "sales_order_change",
+  "sales_order_line",
+  // production.ts (M6~M7)
+  "material_consumption",
+  "production_result",
+  "production_worker",
+  "qc_check",
+  "qc_record",
+  "work_order",
+  // shipping.ts (M9)
+  "sales_return",
+  "sales_return_line",
+  "shipment",
+  "shipment_line",
+  "shipment_pick",
+  "transaction_statement",
+  // finance.ts 중 M8 이 쓰는 구매 입고만(나머지는 M10)
+  "purchase_receipt",
 ].sort();
 
 async function publicTables(): Promise<string[]> {
@@ -80,6 +102,31 @@ describe("마이그레이션", () => {
     expect(byName.get("stock_ledger_append_only")).toMatch(/BEFORE (UPDATE OR DELETE|DELETE OR UPDATE) ON .*stock_ledger.* FOR EACH ROW/);
     // 0004: 음수 잔고를 막는 두 번째 방어선(동작은 schema-constraints.test.ts)
     expect(byName.get("stock_ledger_non_negative_balance")).toMatch(/AFTER INSERT ON .*stock_ledger.* FOR EACH ROW/);
+  });
+
+  it("0007: 발주 변경 이력의 추가 전용 트리거가 설치된다", async () => {
+    const triggers = await testDb().execute<{ tgname: string; def: string }>(
+      sql`select tgname, pg_get_triggerdef(oid) as def from pg_trigger
+          where tgrelid = 'public.sales_order_change'::regclass and not tgisinternal`,
+    );
+    expect(triggers.rows.map((r) => r.tgname)).toEqual(["sales_order_change_append_only"]);
+    expect(triggers.rows[0].def).toMatch(/BEFORE (UPDATE OR DELETE|DELETE OR UPDATE) ON .*sales_order_change.* FOR EACH ROW/);
+  });
+
+  it("0005·0006: 원장이 가리키는 줄 단위 테이블의 id 는 원장의 ref_id 와 같은 integer 다", async () => {
+    const columns = await testDb().execute<{ table_name: string; data_type: string }>(
+      sql`select table_name, data_type from information_schema.columns
+          where table_schema = 'public' and column_name = 'id'
+            and table_name in ('material_consumption','production_result','shipment_pick','purchase_receipt','sales_return_line')
+          order by table_name`,
+    );
+    expect(columns.rows).toEqual(
+      ["material_consumption", "production_result", "purchase_receipt", "sales_return_line", "shipment_pick"].map((table_name) => ({ table_name, data_type: "integer" })),
+    );
+    const refId = await testDb().execute<{ data_type: string }>(
+      sql`select data_type from information_schema.columns where table_name = 'stock_ledger' and column_name = 'ref_id'`,
+    );
+    expect(refId.rows).toEqual([{ data_type: "integer" }]);
   });
 
   it("0003: handover_drafted_at 컬럼이 생기고, 이미 작성 중이던 인계만 초안으로 옮겨진다", async () => {

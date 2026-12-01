@@ -23,6 +23,9 @@ const e2eDatabaseUrl = laneDatabaseUrl(baseE2eDatabaseUrl, lane);
  *   *.floor.spec.ts   → 1280×853   (현장 기준 폭에서만 볼 것)
  *   *.desktop.spec.ts → 1440       (사무 흐름)
  *   *.all.spec.ts     → 네 폭 모두(넘침 스모크처럼 폭마다 봐야 하는 것만)
+ *   full-flow.spec.ts → 종단 시나리오(docs/plan.md 5절). 시드 재고를 실제로 쓰므로 위 네 프로젝트가 모두 끝난 뒤 한 번만 돈다
+ *                       (프로젝트 dependencies). 1440 으로 시작하고 패드 구간에서는 스펙이 1280×853 으로 바꾼다.
+ *                       이 스펙만 다시 돌릴 때는 `pnpm test:e2e --project=full-flow --no-deps`.
  */
 export default defineConfig({
   testDir: "tests/e2e",
@@ -61,6 +64,12 @@ export default defineConfig({
       name: "desktop-1440",
       testMatch: /\.(desktop|all)\.spec\.ts$/,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
+    },
+    {
+      name: "full-flow",
+      testMatch: /full-flow\.spec\.ts$/,
+      dependencies: ["phone-390", "tablet-1024", "floor-1280", "desktop-1440"],
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 }, hasTouch: true },
     },
   ],
   webServer: {

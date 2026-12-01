@@ -20,6 +20,9 @@ import type { Db, Tx } from "@/lib/db";
 import { COMPANY_NAME_KEY, DEFAULT_COMPANY_NAME } from "@/lib/settings";
 import { seedCompany } from "./company";
 import { seedInventory } from "./inventory";
+import { seedProduction } from "./production";
+import { seedSales } from "./sales";
+import { seedShipping } from "./shipping";
 import { seedWork } from "./work";
 
 /**
@@ -30,6 +33,9 @@ import { seedWork } from "./work";
  *     company.ts   seedCompany   — 회사정보(M1)
  *     work.ts      seedWork      — 업무분장·매뉴얼(M2 → M3)
  *     inventory.ts seedInventory — BOM, 기초재고(M4. 기초재고는 M4 갈래가 postMovement 로 채운다)
+ *     sales.ts     seedSales     — 거래처별 판매 단가(M5)
+ *     production.ts seedProduction — 품질 점검 항목(M6 → M7)
+ *     shipping.ts  seedShipping  — 출고·물류(M9. 지금은 넣는 행 없음)
  */
 export type SeedOptions = {
   /** 샘플 계정 전체의 초기 비밀번호(.env.local 의 SEED_PASSWORD) */
@@ -280,6 +286,9 @@ async function seedInTx(tx: Tx, options: SeedOptions): Promise<void> {
   await seedCompany(tx);
   await seedWork(tx, options);
   await seedInventory(tx, options);
+  await seedSales(tx);
+  await seedProduction(tx);
+  await seedShipping(tx);
 }
 
 export async function seedBase(db: Db, options: SeedOptions): Promise<void> {

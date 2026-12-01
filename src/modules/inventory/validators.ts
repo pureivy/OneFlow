@@ -213,3 +213,109 @@ export const bomSchema = z.object({
   note: optionalText(200),
   lines: jsonLinesField,
 });
+
+// ───────────────────────── 재고 운영(M8) ─────────────────────────
+
+/** 패드·사무 화면이 폼에 심어 보내는 요청 번호(서버 발급 uuid). 형식은 withPadRequest 가 다시 본다. */
+const requestId = z.string({ error: "요청 번호가 없습니다. 화면을 새로 고친 뒤 다시 시도해 주세요." }).min(1, "요청 번호가 없습니다. 화면을 새로 고친 뒤 다시 시도해 주세요.");
+
+const datesInOrder = (line: { manufacturedOn: string | null; expiresOn: string | null }) => !line.manufacturedOn || !line.expiresOn || line.expiresOn >= line.manufacturedOn;
+const DATES_ORDER_ISSUE = { message: "소비기한은 제조일자보다 빠를 수 없습니다.", path: ["expiresOn"] };
+
+/** 패드 구매 입고: 한 번에 품목 1개 */
+export const floorReceiveSchema = z
+  .object({
+    requestId,
+    partnerId: requiredId("공급처를 선택해 주세요."),
+    itemId: requiredId("품목을 선택해 주세요."),
+    warehouseId: requiredId("창고를 선택해 주세요."),
+    qty: qtyText("수량"),
+    manufacturedOn: optionalDate,
+    expiresOn: optionalDate,
+    supplierLotNo: optionalText(50),
+  })
+  .refine(datesInOrder, DATES_ORDER_ISSUE);
+
+export const MAX_RECEIPT_LINES = 50;
+
+export const receiptLineSchema = z
+  .object({
+    itemId: requiredId("품목을 선택해 주세요."),
+    warehouseId: requiredId("창고를 선택해 주세요."),
+    qty: qtyText("수량"),
+    manufacturedOn: optionalDate,
+    expiresOn: optionalDate,
+    supplierLotNo: optionalText(50),
+    unitPrice: optionalUnitCost,
+  })
+  .refine(datesInOrder, DATES_ORDER_ISSUE);
+
+export const receiptLinesSchema = z
+  .array(receiptLineSchema, { error: "입고할 줄이 없습니다." })
+  .min(1, "입고할 줄이 없습니다.")
+  .max(MAX_RECEIPT_LINES, `한 번에 ${MAX_RECEIPT_LINES}줄까지 입고할 수 있습니다.`);
+
+/** 사무 구매 입고: 공급처 1곳 + 여러 줄 */
+export const purchaseReceiptSchema = z.object({
+  requestId,
+  partnerId: requiredId("공급처를 선택해 주세요."),
+  note: optionalText(200),
+  lines: jsonLinesField,
+});
+
+export const floorTransferSchema = z
+  .object({
+    requestId,
+    lotId: requiredId("LOT 을 찾을 수 없습니다."),
+    fromWarehouseId: requiredId("보내는 창고를 선택해 주세요."),
+    toWarehouseId: requiredId("받는 창고를 선택해 주세요."),
+    qty: qtyText("수량"),
+    reason: reasonText,
+  })
+  .refine((input) => input.fromWarehouseId !== input.toWarehouseId, { message: "보내는 창고와 받는 창고가 같습니다.", path: ["toWarehouseId"] });
+
+/** 패드 조정은 실사 수량(세어 본 수량)만 받는다. 차이는 서버가 저장 순간의 현재고로 계산한다. */
+export const floorAdjustSchema = z.object({
+  requestId,
+  lotId: requiredId("LOT 을 찾을 수 없습니다."),
+  warehouseId: requiredId("창고를 선택해 주세요."),
+  countedQty: qtyText("실사 수량", { allowZero: true }),
+  reason: reasonText,
+});
+
+export const floorScrapSchema = z.object({
+  requestId,
+  lotId: requiredId("LOT 을 찾을 수 없습니다."),
+  warehouseId: requiredId("창고를 선택해 주세요."),
+  qty: qtyText("수량"),
+  reason: reasonText,
+  approverEmployeeId: requiredId("승인할 부서장을 선택해 주세요."),
+  approverPin: z.string({ error: "승인자 PIN 4자리를 입력해 주세요." }).regex(/^\d{4}$/, "승인자 PIN 4자리를 입력해 주세요."),
+});
+
+export const MAX_STOCKTAKE_LINES = 300;
+
+export const stocktakeLineSchema = z.object({
+  lotId: requiredId("LOT 을 찾을 수 없습니다."),
+  warehouseId: requiredId("창고를 찾을 수 없습니다."),
+  countedQty: qtyText("실사 수량", { allowZero: true }),
+});
+
+export const stocktakeLinesSchema = z
+  .array(stocktakeLineSchema, { error: "실사 수량을 입력한 줄이 없습니다." })
+  .min(1, "실사 수량을 입력한 줄이 없습니다.")
+  .max(MAX_STOCKTAKE_LINES, `한 번에 ${MAX_STOCKTAKE_LINES}줄까지 저장할 수 있습니다.`);
+
+export const stocktakeSchema = z.object({ reason: reasonText, lines: jsonLinesField });
+
+const daysField = (label: string) =>
+  z.coerce
+    .number({ error: `${label}을 숫자로 입력해 주세요.` })
+    .int(`${label}은 정수(일)로 입력해 주세요.`)
+    .min(1, `${label}은 1일 이상이어야 합니다.`)
+    .max(3650, `${label}은 3650일 이하여야 합니다.`);
+
+export const inventorySettingsSchema = z.object({
+  expiryWarningDays: daysField("소비기한 임박 기준"),
+  longTermDays: daysField("장기재고 기준"),
+});
