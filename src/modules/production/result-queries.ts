@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import {
   appUser,
+  auditLog,
   bom,
   bomLine,
   employee,
@@ -454,7 +455,14 @@ export type WorkOrderExecution = ResultAnalysisRow & {
   outputLots: ExecutionOutputLot[];
   workers: ExecutionWorker[];
   /** 확정 원가. view_amount 권한자에게만(그 외에는 null) */
-  cost: { materialCost: string | null; laborCost: string | null; unitCost: string | null } | null;
+  cost: {
+    materialCost: string | null;
+    laborCost: string | null;
+    unitCost: string | null;
+    /** 단가 없는 자재 LOT 이 0 원으로 들어간 원가(완료 때의 감사 기록 `uncostedLotIds`에서 읽는다. 저장하는 컬럼은 없다) */
+    hasUncostedMaterial: boolean;
+    uncostedLotNos: string[];
+  } | null;
 };
 
 export async function getWorkOrderExecution(id: number, options: { includeAmount?: boolean } = {}, db: DbOrTx = getDb()): Promise<WorkOrderExecution | null> {
@@ -548,6 +556,19 @@ export async function getWorkOrderExecution(id: number, options: { includeAmount
   const processed = processedQty(t);
   const closed = workers.reduce((acc, w) => acc + (w.workMinutes ?? 0), 0);
   const includeAmount = options.includeAmount === true;
+  // 원가 미확정 자재: 완료 처리가 감사 기록에 남긴 "단가 없이 0 원으로 계산한 투입 LOT". 그 뒤 LOT 단가가 채워져도 확정 원가는 다시 계산하지 않는다.
+  let uncostedLotNos: string[] = [];
+  if (includeAmount && order.status === "completed") {
+    const [completion] = await db
+      .select({ after: auditLog.after })
+      .from(auditLog)
+      .where(and(eq(auditLog.entityTable, "work_order"), eq(auditLog.entityId, String(id)), eq(auditLog.action, "status"), sql`${auditLog.after}->>'status' = 'completed'`))
+      .orderBy(desc(auditLog.id))
+      .limit(1);
+    const raw = (completion?.after as { uncostedLotIds?: unknown } | null)?.uncostedLotIds;
+    const ids = Array.isArray(raw) ? raw.filter((v): v is number => typeof v === "number") : [];
+    uncostedLotNos = inputs.filter((l) => ids.includes(l.lotId)).map((l) => l.lotNo);
+  }
   return {
     id: order.id,
     woNo: order.woNo,
@@ -571,7 +592,7 @@ export async function getWorkOrderExecution(id: number, options: { includeAmount
     inputLots: inputs,
     outputLots: outputs.map((o) => ({ ...o, unitCost: includeAmount ? o.unitCost : null })),
     workers,
-    cost: includeAmount && order.status === "completed" ? { materialCost: order.materialCost, laborCost: order.laborCost, unitCost: order.unitCost } : null,
+    cost: includeAmount && order.status === "completed" ? { materialCost: order.materialCost, laborCost: order.laborCost, unitCost: order.unitCost, hasUncostedMaterial: uncostedLotNos.length > 0, uncostedLotNos } : null,
   };
 }
 

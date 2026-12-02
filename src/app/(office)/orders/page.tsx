@@ -6,6 +6,9 @@ import { Forbidden } from "@/components/ui/forbidden";
 import { Input, Select } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { LinkTabs, pickTab, type TabItem } from "@/components/ui/tabs";
+import { DownloadLink } from "@/modules/reports/components/download-link";
+import { canExport } from "@/modules/reports/export";
+
 import { PARTNER_REGIONS } from "@/db/schema";
 import { AutoRefresh } from "@/hooks/use-auto-refresh";
 import { requireOfficeUser } from "@/lib/auth";
@@ -155,7 +158,7 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
 
   return (
     <>
-      <PageHeader title="발주" description={`${formatKoreanDate(todayStr)} 기준`} />
+      <PageHeader title="발주" description={`${formatKoreanDate(todayStr)} 기준`} actions={tab === "board" && canExport(user, "orders") ? <DownloadLink dataset="orders" label="이번 달 발주 내려받기(CSV)" /> : undefined} />
       <LinkTabs tabs={tabs} current={tab} basePath="/orders" />
       {content}
     </>

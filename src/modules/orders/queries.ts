@@ -121,11 +121,10 @@ export async function getOrderDemand(asOf: string, db: DbOrTx = getDb()): Promis
   });
 
   const itemIds = [...new Set(withRemaining.filter((r) => r.remaining.gt(0)).map((r) => r.itemId))];
-  const [rawAvailable, scheduled, otherPlanned] = await Promise.all([
-    getAvailableQty(itemIds, asOf, db),
-    getScheduledProductionQty(itemIds, db),
-    getOpenNonOrderPlannedQty(itemIds, db),
-  ]);
+  // 차례로 읽는다: service 가 트랜잭션(커넥션 하나)을 넘겨 부르기도 해서, 한 커넥션에 질의를 겹쳐 보내지 않는다(pg 9 에서 없어지는 동작).
+  const rawAvailable = await getAvailableQty(itemIds, asOf, db);
+  const scheduled = await getScheduledProductionQty(itemIds, db);
+  const otherPlanned = await getOpenNonOrderPlannedQty(itemIds, db);
   // 미확정 교환·샘플 출고가 가져갈 수량은 발주에 줄 수 없는 재고다. 가용재고에서 먼저 덜어 낸다(0 아래로는 내리지 않는다).
   const available = new Map(
     itemIds.map((id) => {

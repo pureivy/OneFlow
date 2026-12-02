@@ -30,6 +30,7 @@ import { UserError } from "@/lib/errors";
 import { getCompanyName } from "@/lib/settings";
 import { compareFefo, isLotAvailable, listFefoCandidates, planFefo } from "@/modules/inventory/queries";
 import { shipmentReservationsExcluding } from "@/modules/inventory/reservation";
+import { createSalesInvoiceForReturn, createSalesInvoiceForShipment, hasSalesInvoiceForShipment } from "@/modules/finance/service";
 import { balanceKey, lockItems, postMovement, readBalances } from "@/modules/inventory/service";
 import { recomputeOrderClosure } from "@/modules/orders/service";
 import { WRONG_ITEM_MESSAGE } from "./labels";
@@ -564,7 +565,8 @@ async function issueStatement(
  *  2. 발주 줄을 잠그고 다시 검증한다: 취소되지 않은 줄, 다른 확정 출고 + 이번 스캔 ≤ 발주 수량(C4).
  *  3. 품목 잠금 → 스캔 실적 확인(LOT 상태·기한 재확인). 계획보다 덜 찍었으면 `partial` 을 명시해야 한다.
  *  4. 쓰지 않은 할당을 풀고(스캔 없는 행은 지운다) 상태를 confirmed 로 → `issueShipmentStock` → `issueStatement`
- *     → (M10 은 여기에 매출 생성을 넣는다: 명세서 스냅샷의 금액을 그대로 쓴다) → `recomputeOrderClosure`.
+ *     → 매출 생성(M10. `finance/service.ts` 의 `createSalesInvoiceForShipment`: 발주 출고만, 명세서 스냅샷의 금액 그대로,
+ *     매출원가 = 스캔 수량 × LOT 단가) → `recomputeOrderClosure`.
  */
 export async function confirmShipment(
   tx: Tx,
@@ -628,13 +630,23 @@ export async function confirmShipment(
 
   await issueShipmentStock(tx, { actor, picks: done, now });
   const { statementNo, snapshot } = await issueStatement(tx, { actor, head: after, lines: confirmLines, issuedOn: seoulDate(now), today, now });
+  const invoice = await createSalesInvoiceForShipment(tx, {
+    actor,
+    shipment: after,
+    snapshot,
+    lines: confirmLines,
+    picks: done.map((p) => ({ shipmentLineId: p.shipmentLineId, lotId: p.lotId, pickedQty: p.pickedQty })),
+    recognizedOn: seoulDate(now),
+    today,
+    now,
+  });
   await writeAudit(tx, {
     actor,
     action: "status",
     entityTable: "shipment",
     entityId: head.id,
     before: { status: head.status },
-    after: { status: "confirmed", isPartial, statementNo, totalAmount: snapshot.totalAmount, picks: done.map((p) => ({ pickId: p.id, lotId: p.lotId, warehouseId: p.warehouseId, qty: p.pickedQty })) },
+    after: { status: "confirmed", isPartial, statementNo, invoiceNo: invoice?.invoiceNo ?? null, totalAmount: snapshot.totalAmount, picks: done.map((p) => ({ pickId: p.id, lotId: p.lotId, warehouseId: p.warehouseId, qty: p.pickedQty })) },
     reason: isPartial ? "부분출고" : null,
   });
   const orderStatus = head.salesOrderId !== null ? await recomputeOrderClosure(tx, { orderId: head.salesOrderId, actor, now }) : null;
@@ -646,10 +658,14 @@ export async function confirmShipment(
 /**
  * 출고 취소(사유 필수).
  * - 미확정(계획·피킹 중): 상태만 바꾼다. 할당은 미확정 출고의 것만 세므로 그 자리에서 풀린다.
- * - 확정: 반품·교환이 접수된 출고는 취소할 수 없다(반품으로 처리한다 — C8. M10 에서 "입금이 배분된 매출"도 차단 조건에 더한다).
+ * - 확정: 반품·교환이 접수된 출고는 취소할 수 없다(반품으로 처리한다 — C8).
+ *   **매출이 생성된 확정 출고(= 확정된 발주 출고 전부)도 취소할 수 없다**(M10 정본: 매출은 고치거나 무효로 하지 않는다. 반품으로 처리하면
+ *   재입고와 음수 매출이 함께 생긴다). 그래서 확정 뒤에 취소할 수 있는 것은 매출이 없는 교환·샘플 출고뿐이다.
  *   나간 수량을 원 LOT·원 창고로 되돌린다. 원장에는 ref 를 붙일 수 있는 역분개 유형이 없어 조정(adjust +, 사유에 출고번호)으로 쓴다.
  *   거래명세서 행은 지우지 않는다(번호를 다시 쓰지 않는다). 취소된 출고의 명세서 PDF 는 열리지 않는다.
  */
+export const CONFIRMED_SALE_CANCEL_MESSAGE = "매출이 생성된 확정 출고는 취소할 수 없습니다. 반품으로 처리해 주세요.";
+
 export async function cancelShipment(tx: Tx, args: { actor: Actor; shipmentId: number; reason: string; now: Date }): Promise<void> {
   const { actor, now } = args;
   const reason = requireReason(args.reason);
@@ -658,6 +674,7 @@ export async function cancelShipment(tx: Tx, args: { actor: Actor; shipmentId: n
   if (head.status === "confirmed") {
     const returns = await tx.select({ id: salesReturn.id }).from(salesReturn).where(eq(salesReturn.shipmentId, head.id)).limit(1);
     if (returns.length > 0) throw new UserError("반품·교환이 접수된 출고는 취소할 수 없습니다. 반품으로 처리해 주세요.");
+    if (await hasSalesInvoiceForShipment(tx, head.id)) throw new UserError(CONFIRMED_SALE_CANCEL_MESSAGE);
     const lines = await loadLines(tx, head.id);
     await lockItems(tx, lines.map((l) => l.itemId));
     const picks = (await loadPicks(tx, lines.map((l) => l.id))).filter((p) => dec(p.pickedQty).gt(0));
@@ -729,6 +746,7 @@ export type InspectInput = { returnId: number; lines: { lineId: number; disposit
 /**
  * 반품 검수(입고 → 검수 완료). 줄마다 처분을 정한다.
  * - 재입고: 원 LOT 으로 되돌린다(원장 sales_return +, ref = 이 반품 줄). - 폐기: 재고로 들이지 않는다(원장 기록 없음).
+ * - 일반 반품이면 같은 트랜잭션에서 반품 매출(음수)을 만든다(M10). 교환으로 접수한 반품은 매출을 되돌리지 않는다.
  */
 export async function inspectReturn(tx: Tx, args: { actor: Actor; input: InspectInput; now: Date }): Promise<{ restocked: number; scrapped: number }> {
   const { actor, input, now } = args;
@@ -737,7 +755,7 @@ export async function inspectReturn(tx: Tx, args: { actor: Actor; input: Inspect
   if (before.status === "requested") throw new UserError("입고 확인을 먼저 해 주세요.");
   if (before.status === "inspected") throw new UserError("이미 검수를 마친 반품입니다.");
   const rows = await tx
-    .select({ id: salesReturnLine.id, qty: salesReturnLine.qty, itemId: shipmentPick.itemId, lotId: shipmentPick.lotId, lotNo: lot.lotNo })
+    .select({ id: salesReturnLine.id, qty: salesReturnLine.qty, itemId: shipmentPick.itemId, lotId: shipmentPick.lotId, shipmentLineId: shipmentPick.shipmentLineId, lotNo: lot.lotNo })
     .from(salesReturnLine)
     .innerJoin(shipmentPick, eq(shipmentPick.id, salesReturnLine.shipmentPickId))
     .innerJoin(lot, eq(lot.id, shipmentPick.lotId))
@@ -766,13 +784,22 @@ export async function inspectReturn(tx: Tx, args: { actor: Actor; input: Inspect
     });
   }
   await tx.update(salesReturn).set({ status: "inspected", inspectedAt: now, updatedAt: now }).where(eq(salesReturn.id, before.id));
+  // 반품 매출(M10): 일반 반품이고 원 출고에 매출이 있으면 음수 매출 1건. 인식일 = 검수완료일.
+  const invoice = await createSalesInvoiceForReturn(tx, {
+    actor,
+    salesReturn: before,
+    lines: decided.map((d) => ({ shipmentLineId: d.shipmentLineId, lotId: d.lotId, qty: d.qty, disposition: d.disposition })),
+    recognizedOn: seoulDate(now),
+    today: seoulDate(now),
+    now,
+  });
   await writeAudit(tx, {
     actor,
     action: "status",
     entityTable: "sales_return",
     entityId: before.id,
     before: { status: before.status },
-    after: { status: "inspected", lines: decided.map((d) => ({ lineId: d.id, disposition: d.disposition, warehouseId: d.warehouseId, qty: d.qty })) },
+    after: { status: "inspected", invoiceNo: invoice?.invoiceNo ?? null, lines: decided.map((d) => ({ lineId: d.id, disposition: d.disposition, warehouseId: d.warehouseId, qty: d.qty })) },
   });
   return { restocked: restock.length, scrapped: decided.length - restock.length };
 }

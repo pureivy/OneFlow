@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import type { ItemType } from "@/db/schema";
 import { FloorButton, floorButtonClass } from "@/components/ui/floor-button";
 import { useScanner } from "@/hooks/use-scanner";
+import { formatQty } from "@/lib/decimal";
+import type { OpenPurchaseLine } from "@/modules/finance/queries";
 import { ITEM_TYPE_LABELS } from "@/modules/master/labels";
 import { floorReceiveAction, type FloorReceiveData } from "../floor-actions";
 import type { ItemOption, WarehouseOption } from "../queries";
@@ -21,6 +23,8 @@ const NO_DATE_TYPES: readonly ItemType[] = ["packaging"];
 
 /**
  * 패드 구매 입고: 공급처(직전 값이 기본) → 품목(스캔 또는 선택) → 수량 키패드 → 날짜·창고 → 확정.
+ * 진행 중인 구매발주가 있으면 품목 단계 위쪽에 발주 줄이 나온다: 고르면 공급처·품목이 채워지고 그 발주로 입고된다
+ * (단가는 화면에 없다. 서버가 발주 줄에서 읽는다).
  * 요청 번호는 서버가 발급하고, 확정이 성공한 뒤에만 다음 번호로 바꾼다(두 번 눌러도 한 번만 입고된다).
  */
 export function FloorReceive({
@@ -29,9 +33,11 @@ export function FloorReceive({
   items,
   itemBarcodes,
   warehouses,
+  openPurchaseLines,
   today,
   requestId: initialRequestId,
 }: {
+  openPurchaseLines: OpenPurchaseLine[];
   suppliers: Supplier[];
   lastSupplierId: number | null;
   items: ItemOption[];
@@ -45,6 +51,7 @@ export function FloorReceive({
   const [supplier, setSupplier] = React.useState<Supplier | null>(defaultSupplier);
   const [step, setStep] = React.useState<Step>(defaultSupplier ? "item" : "supplier");
   const [item, setItem] = React.useState<ItemOption | null>(null);
+  const [poLine, setPoLine] = React.useState<OpenPurchaseLine | null>(null);
   const [typeFilter, setTypeFilter] = React.useState<ItemType | "all">("all");
   const [page, setPage] = React.useState(0);
   const [qty, setQty] = React.useState("");
@@ -60,8 +67,9 @@ export function FloorReceive({
 
   const needsDates = item !== null && !NO_DATE_TYPES.includes(item.itemType);
 
-  const chooseItem = (next: ItemOption) => {
+  const chooseItem = (next: ItemOption, fromPo: OpenPurchaseLine | null = null) => {
     setItem(next);
+    setPoLine(fromPo);
     setQty("");
     setManufacturedOn("");
     setExpiresOn("");
@@ -98,6 +106,7 @@ export function FloorReceive({
     formData.set("manufacturedOn", needsDates ? manufacturedOn : "");
     formData.set("expiresOn", needsDates ? expiresOn : "");
     formData.set("supplierLotNo", needsDates ? supplierLotNo : "");
+    formData.set("purchaseOrderLineId", poLine ? String(poLine.lineId) : "");
     setError(null);
     startTransition(async () => {
       const result = await floorReceiveAction(null, formData);
@@ -116,6 +125,7 @@ export function FloorReceive({
 
   const again = () => {
     setItem(null);
+    setPoLine(null);
     setQty("");
     setDone(null);
     setError(null);
@@ -138,6 +148,12 @@ export function FloorReceive({
         <>
           <dt className="text-muted">품목</dt>
           <dd className="truncate font-semibold text-ink">{item.name}</dd>
+        </>
+      ) : null}
+      {item && poLine ? (
+        <>
+          <dt className="text-muted">구매발주</dt>
+          <dd className="truncate font-semibold tabular-nums text-ink" data-testid="receive-po">{poLine.poNo} · 잔량 {formatQty(poLine.remainingQty)} {poLine.unit}</dd>
         </>
       ) : null}
       {item && qty !== "" && step !== "qty" ? (
@@ -178,6 +194,14 @@ export function FloorReceive({
     const pages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
     const current = Math.min(page, pages - 1);
     const types = [...new Set(items.map((i) => i.itemType))];
+    // 고른 공급처의 발주 줄을 먼저, 그 밖의 공급처 것은 뒤에(고르면 공급처도 함께 바뀐다). 화면이 길어지지 않게 6개까지.
+    const poTiles = openPurchaseLines
+      .flatMap((line) => {
+        const option = items.find((i) => i.id === line.itemId);
+        return option ? [{ line, option }] : [];
+      })
+      .sort((a, b) => Number(b.line.partnerId === supplier?.id) - Number(a.line.partnerId === supplier?.id))
+      .slice(0, 6);
     return (
       <section aria-labelledby="receive-heading" data-testid="receive-step-item">
         <h1 id="receive-heading" className="mb-4 text-2xl font-semibold text-ink">입고: 품목</h1>
@@ -187,6 +211,30 @@ export function FloorReceive({
           <p className="text-xl text-muted">품목 바코드를 찍거나 아래에서 골라 주세요.</p>
         </div>
         {error ? <div className="mb-4"><FloorMessage tone="danger">{error}</FloorMessage></div> : null}
+        {poTiles.length > 0 ? (
+          <div className="mb-6" data-testid="receive-po-lines">
+            <h2 className="mb-2 text-xl font-medium text-ink">구매발주에서 고르기</h2>
+            <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {poTiles.map(({ line, option }) => (
+                <li key={line.lineId}>
+                  <FloorButton
+                    variant="secondary"
+                    className="min-h-24 w-full flex-col gap-1 py-3 text-2xl"
+                    data-testid="receive-po-tile"
+                    onClick={() => {
+                      setSupplier({ id: line.partnerId, code: "", name: line.partnerName });
+                      chooseItem(option, line);
+                    }}
+                  >
+                    <span className="max-w-full truncate">{line.itemName} · 잔량 {formatQty(line.remainingQty)} {line.unit}</span>
+                    <span className="max-w-full truncate text-base font-normal text-muted">{line.poNo} · {line.partnerName}</span>
+                  </FloorButton>
+                </li>
+              ))}
+            </ul>
+            <h2 className="mt-6 text-xl font-medium text-ink">발주 없이 입고</h2>
+          </div>
+        ) : null}
         <div className="mb-4 flex flex-wrap gap-3" role="group" aria-label="품목 유형">
           <FloorButton variant={typeFilter === "all" ? "primary" : "secondary"} aria-pressed={typeFilter === "all"} onClick={() => { setTypeFilter("all"); setPage(0); }}>전체</FloorButton>
           {types.map((t) => (

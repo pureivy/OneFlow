@@ -69,6 +69,15 @@ export type Action =
   | "shipment.plan" // 출고계획 등록·변경·취소·확정, 배송 정보
   | "shipment.scan" // 출고 스캔·패드 확정(현장 단말의 작업자 서브세션 + 물류 사무)
   | "return.manage" // 반품·교환 접수·입고·검수
+  // M10 재무·구매
+  | "finance.view" // /finance 조회: 매출·매입·입금·지급·거래처 잔액(view_amount 와 같은 범위)
+  | "finance.edit" // 입금·지급·기타비용 등록, 단가 미입력 입고의 단가 입력(관리 부서장·직원)
+  | "purchase.view" // 구매발주 조회(사무 전원). 금액은 view_amount 가 따로 가른다
+  | "purchase.edit" // 구매발주 등록·변경·취소·종결(관리·생산·물류 부서장·직원)
+  // M11 수익성·손익·내보내기·가져오기
+  | "report.view" // 생산원가·수익성·월 손익·자금 현황(view_amount 와 같은 범위)
+  | "export.run" // 내보내기(금액이 담기므로 view_amount 와 같은 범위)
+  | "import.run" // 가져오기(기준정보를 바꾸므로 master.edit 와 같은 범위)
   // 현장 패드
   | "floor.use";
 
@@ -129,6 +138,15 @@ export const PERMISSIONS: Record<Action, Rule> = {
   "shipment.plan": { roles: OFFICE, functions: ["logistics"] },
   "shipment.scan": { roles: ["manager", "staff", "floor"], functions: ["logistics"] },
   "return.manage": { roles: OFFICE, functions: ["logistics", "sales"] },
+
+  "finance.view": { roles: OFFICE, functions: ["admin", "sales"] },
+  "finance.edit": { roles: OFFICE, functions: ["admin"] },
+  "purchase.view": { roles: OFFICE },
+  "purchase.edit": { roles: OFFICE, functions: ["admin", "production", "logistics"] },
+
+  "report.view": { roles: OFFICE, functions: ["admin", "sales"] },
+  "export.run": { roles: OFFICE, functions: ["admin", "sales"] },
+  "import.run": { roles: LEADERS, functions: ["admin"] },
 
   "floor.use": { roles: ["floor"], exact: true },
 };

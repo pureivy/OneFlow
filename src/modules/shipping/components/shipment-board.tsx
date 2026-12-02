@@ -401,12 +401,18 @@ function Detail({
         </PanelSection>
       ) : null}
 
-      {canPlan && s.status !== "cancelled" ? (
+      {canPlan && confirmed && s.kind === "normal" ? (
+        <p className="rounded-md bg-subtle px-3 py-2 text-sm text-muted" data-testid="shipment-cancel-blocked">
+          확정한 발주 출고는 매출이 만들어져 취소할 수 없습니다. 잘못 나간 것은 위의 반품·교환 접수로 처리해 주세요(재입고하면 재고와 매출이 함께 되돌아갑니다).
+        </p>
+      ) : null}
+
+      {canPlan && s.status !== "cancelled" && !(confirmed && s.kind === "normal") ? (
         <PanelSection
           title="출고 취소"
           description={
             confirmed
-              ? "확정한 출고를 취소하면 나간 수량이 원래 LOT 으로 돌아오고 발주의 출고 수량에서 빠집니다. 반품·교환이 접수된 출고는 취소할 수 없습니다."
+              ? "확정한 교환·샘플 출고를 취소하면 나간 수량이 원래 LOT 으로 돌아옵니다. 반품·교환이 접수된 출고는 취소할 수 없습니다."
               : "취소하면 잡아 둔 재고가 풀립니다."
           }
         >

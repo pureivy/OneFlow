@@ -7,6 +7,8 @@ import { dec, formatQty, parseDecimal, toAmount, toQty } from "@/lib/decimal";
 import { nextDocNo } from "@/lib/docno";
 import { UserError } from "@/lib/errors";
 import { setSetting } from "@/lib/settings";
+import { checkReceiptAgainstOrders, lockPurchaseOrdersForLines, recomputePurchaseOrderClosure, type ReceiptOrderLink } from "@/modules/finance/purchase-service";
+import { createPurchaseInvoiceForReceipt } from "@/modules/finance/service";
 import { verifyApproverPin, type VerifyApproverResult } from "@/modules/org/approver-pin";
 import { withPadRequest } from "./pad-request";
 import { EXPIRY_WARNING_DAYS_KEY, getInventorySettings, LONG_TERM_DAYS_KEY } from "./queries";
@@ -31,8 +33,10 @@ export type PurchaseLine = {
   /** 비우면 제조일 + 품목의 소비기한 기준일수 */
   expiresOn?: string | null;
   supplierLotNo?: string | null;
-  /** 입고 단가(원). `canSetPrice` 가 false 면 버린다 */
+  /** 입고 단가(원). `canSetPrice` 가 false 면 버린다. 구매발주 줄에 단가가 있으면 그 단가가 이긴다 */
   unitPrice?: string | null;
+  /** 구매발주 줄(선택). 진행 중인 발주의 줄이고 공급처·품목이 같아야 한다 */
+  purchaseOrderLineId?: number | null;
 };
 
 export type PurchaseReceiptResult = {
@@ -45,12 +49,16 @@ export type PurchaseReceiptResult = {
  *
  * 순서(바꾸지 않는다)
  *  1. 공급처 확인(사용 중인 매입처).
- *  2. 모든 줄의 품목을 `lockItems` 로 잠근다. purchase_receipt·lot 의 품목 FK 가 KEY SHARE 를 잡기 전에 잠가야 교착하지 않는다.
- *  3. 줄 검증(수량·창고·날짜) → 문서번호 RC-YYMM-0001 → purchase_receipt INSERT(lot_id 비움).
- *  4. `receiveStock({ kind: "purchase", ref = 그 행 })` 이 LOT 을 만들고 원장에 쓴다.
- *  5. purchase_receipt.lot_id 를 채운다.
+ *  2. 구매발주 줄이 걸렸으면 그 **구매발주 행을 먼저 잠근다**(id 오름차순. 발주 수정·취소·종결과 같은 잠금 — M10).
+ *  3. 모든 줄의 품목을 `lockItems` 로 잠근다. purchase_receipt·lot 의 품목 FK 가 KEY SHARE 를 잡기 전에 잠가야 교착하지 않는다.
+ *  4. 줄 검증(수량·창고·날짜) + 발주 줄 검증(진행 중·공급처·품목·잔량 안) → 문서번호 RC-YYMM-0001 → purchase_receipt INSERT(lot_id 비움).
+ *  5. `receiveStock({ kind: "purchase", ref = 그 행 })` 이 LOT 을 만들고 원장에 쓴다.
+ *  6. purchase_receipt.lot_id 를 채운다.
+ *  7. 단가가 있는 줄은 매입(purchase_invoice)을 만들고, 발주가 다 들어왔으면 자동 종결한다(M10).
  *
- * 단가는 금액 권한자(`canSetPrice` = can(user, "view_amount"))만 넣는다. 넣은 단가는 LOT 의 단가(`lot.unit_cost`)도 된다.
+ * 단가(M10): ① 구매발주 줄의 단가가 있으면 그것(입력자가 금액을 볼 수 없어도 서버가 읽어 적는다. 화면에는 보이지 않는다)
+ * ② 없으면 금액 권한자(`canSetPrice` = can(user, "view_amount"))가 넣은 값 ③ 둘 다 없으면 비운다 — 매입을 만들지 않고
+ * "단가 미입력 입고"로 남는다(`setPurchaseReceiptPrice`). 정해진 단가는 LOT 의 단가(`lot.unit_cost`)도 된다.
  * 재전송 멱등은 호출하는 쪽이 `withPadRequest` 로 감싼다(패드·사무 화면 모두 요청 번호를 보낸다).
  */
 export async function receivePurchase(
@@ -69,7 +77,11 @@ export async function receivePurchase(
   if (!supplier.isSupplier) throw new UserError(`${supplier.name} 은(는) 매입처로 등록된 거래처가 아닙니다.`);
   if (!supplier.isActive) throw new UserError(`${supplier.name} 은(는) 사용 중지된 거래처입니다.`);
 
+  const linked = lines.filter((l): l is PurchaseLine & { purchaseOrderLineId: number } => l.purchaseOrderLineId != null);
+  await lockPurchaseOrdersForLines(tx, linked.map((l) => l.purchaseOrderLineId));
   const items = await lockItems(tx, lines.map((l) => l.itemId));
+  // 잠금 뒤의 새 문장: 발주 상태·입고 누계
+  const orderLinks: Map<number, ReceiptOrderLink> = await checkReceiptAgainstOrders(tx, { partnerId: supplier.id, lines: linked });
   const warehouseIds = [...new Set(lines.map((l) => l.warehouseId))];
   const warehouses = await tx.select({ id: warehouse.id, name: warehouse.name, isActive: warehouse.isActive }).from(warehouse).where(inArray(warehouse.id, warehouseIds));
   const warehouseById = new Map(warehouses.map((w) => [w.id, w]));
@@ -92,7 +104,10 @@ export async function receivePurchase(
       if (parsed === null || parsed.lt(0)) throw new UserError(`${itemRow.name}: 단가는 0 이상의 숫자로 입력해 주세요.`);
       unitPrice = toAmount(parsed);
     }
-    return { ...line, qty: toQty(qty), manufacturedOn, expiresOn: line.expiresOn || undefined, supplierLotNo: line.supplierLotNo?.trim() || null, unitPrice };
+    const purchaseOrderLineId = line.purchaseOrderLineId ?? null;
+    const orderPrice = purchaseOrderLineId === null ? null : (orderLinks.get(purchaseOrderLineId)?.unitPrice ?? null);
+    if (orderPrice !== null) unitPrice = orderPrice;
+    return { ...line, purchaseOrderLineId, qty: toQty(qty), manufacturedOn, expiresOn: line.expiresOn || undefined, supplierLotNo: line.supplierLotNo?.trim() || null, unitPrice };
   });
 
   const receiptNo = await nextDocNo(tx, "RC", today);
@@ -105,6 +120,7 @@ export async function receivePurchase(
         partnerId: supplier.id,
         itemId: l.itemId,
         warehouseId: l.warehouseId,
+        purchaseOrderLineId: l.purchaseOrderLineId,
         qty: l.qty,
         unitPrice: l.unitPrice,
         supplierLotNo: l.supplierLotNo,
@@ -147,9 +163,47 @@ export async function receivePurchase(
     action: "create",
     entityTable: "purchase_receipt",
     entityId: rows[0].id,
-    after: { receiptNo, partnerId: supplier.id, receivedOn: today, note, lines: out.map((l, i) => ({ ...l, warehouseId: checked[i].warehouseId, supplierLotNo: checked[i].supplierLotNo, unitPrice: checked[i].unitPrice })) },
+    after: { receiptNo, partnerId: supplier.id, receivedOn: today, note, lines: out.map((l, i) => ({ ...l, warehouseId: checked[i].warehouseId, supplierLotNo: checked[i].supplierLotNo, unitPrice: checked[i].unitPrice, purchaseOrderLineId: checked[i].purchaseOrderLineId })) },
   });
+  // 매입: 단가가 정해진 줄만. 단가 없는 줄은 "단가 미입력 입고"로 남는다.
+  for (const [index, l] of checked.entries()) {
+    if (l.unitPrice !== null) await createPurchaseInvoiceForReceipt(tx, { actor, receiptId: rows[index].id, now });
+  }
+  for (const orderId of [...new Set([...orderLinks.values()].map((o) => o.purchaseOrderId))].sort((a, b) => a - b)) {
+    await recomputePurchaseOrderClosure(tx, { orderId, actor, now });
+  }
   return { receiptNo, lines: out };
+}
+
+/**
+ * 단가 미입력 입고에 단가를 넣는다(M10. 금액 권한자만 — 액션이 `finance.edit` + `view_amount` 를 확인한다).
+ * 한 트랜잭션에서 purchase_receipt.unit_price 를 채우고, lot.unit_cost 는 **비어 있을 때만** 채우고, 매입을 만든다(매입일 = 입고일).
+ * 이미 단가가 있는 입고는 거부한다(입고 단가는 한 번 정하면 고정이고 매입도 고치지 않는다).
+ * 그 LOT 을 이미 투입한 생산지시의 확정 원가는 다시 계산하지 않는다(정본: 지시 완료 시 1회 확정).
+ */
+export async function setPurchaseReceiptPrice(tx: Tx, args: { actor: Actor; receiptId: number; unitPrice: string; now: Date }): Promise<{ receiptNo: string; totalAmount: string; lotCostSet: boolean }> {
+  const parsed = parseDecimal(args.unitPrice);
+  if (parsed === null || parsed.lt(0)) throw new UserError("단가는 0 이상의 숫자로 입력해 주세요.");
+  if (!parsed.round(2, 0).eq(parsed)) throw new UserError("단가는 소수 둘째 자리까지 입력할 수 있습니다.");
+  const unitPrice = toAmount(parsed);
+  const [peek] = await tx.select({ itemId: purchaseReceipt.itemId }).from(purchaseReceipt).where(eq(purchaseReceipt.id, args.receiptId)).limit(1);
+  if (!peek) throw new UserError("구매 입고를 찾을 수 없습니다.");
+  await lockItems(tx, [peek.itemId]);
+  const [receipt] = await tx.select().from(purchaseReceipt).where(eq(purchaseReceipt.id, args.receiptId)).for("update").limit(1);
+  if (receipt.unitPrice !== null) throw new UserError("이미 단가가 들어 있는 입고입니다. 화면을 새로 고쳐 주세요.");
+  await tx.update(purchaseReceipt).set({ unitPrice, updatedAt: args.now }).where(eq(purchaseReceipt.id, receipt.id));
+  let lotCostSet = false;
+  if (receipt.lotId !== null) {
+    const [lotRow] = await tx.select({ id: lot.id, unitCost: lot.unitCost }).from(lot).where(eq(lot.id, receipt.lotId)).for("update").limit(1);
+    if (lotRow && lotRow.unitCost === null) {
+      await tx.update(lot).set({ unitCost: unitPrice, updatedAt: args.now }).where(eq(lot.id, lotRow.id));
+      lotCostSet = true;
+    }
+  }
+  await writeAudit(tx, { actor: args.actor, action: "update", entityTable: "purchase_receipt", entityId: receipt.id, before: { unitPrice: null }, after: { unitPrice, lotId: receipt.lotId, lotCostSet } });
+  const invoice = await createPurchaseInvoiceForReceipt(tx, { actor: args.actor, receiptId: receipt.id, now: args.now });
+  if (!invoice) throw new Error(`구매 입고 ${receipt.id} 의 매입을 만들지 못했습니다.`);
+  return { receiptNo: receipt.receiptNo, totalAmount: invoice.totalAmount, lotCostSet };
 }
 
 // ───────────────────────── 실사 조정 ─────────────────────────

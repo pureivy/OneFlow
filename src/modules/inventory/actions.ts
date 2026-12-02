@@ -215,6 +215,8 @@ export async function registerPurchaseReceiptAction(
     );
     revalidatePath("/inventory");
     revalidatePath("/labels");
+    revalidatePath("/finance");
+    revalidatePath("/floor/receive");
     const expired = result.lines.filter((l) => isExpiredOn(l.expiresOn, todayStr)).length;
     const note = expired > 0 ? ` 이 중 ${expired}건은 소비기한이 이미 지나 가용재고에 들어가지 않습니다.` : "";
     return { ok: true, message: `${result.receiptNo}: ${result.lines.length}건을 입고했습니다.${note}`, data: { nextRequestId: newPadRequestId() } };

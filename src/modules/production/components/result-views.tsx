@@ -151,6 +151,14 @@ export function ExecutionDetail({ execution, closeHref }: { execution: WorkOrder
                 <dt className="text-muted">단위원가</dt>
                 <dd className="tabular-nums text-ink" data-testid="wo-unit-cost">{e.cost.unitCost === null ? "양품 없음" : formatAmount(e.cost.unitCost)}</dd>
               </div>
+              {e.cost.hasUncostedMaterial ? (
+                <div className="col-span-full">
+                  <dt className="text-muted">원가 주의</dt>
+                  <dd className="rounded-md bg-warning-soft px-3 py-2 text-ink" data-testid="wo-uncosted">
+                    원가 미확정 자재 포함: 단가 없이 입고된 LOT({e.cost.uncostedLotNos.join(", ")})을 0원으로 계산했습니다. 실제 원가는 이보다 큽니다.
+                  </dd>
+                </div>
+              ) : null}
             </>
           ) : null}
         </dl>

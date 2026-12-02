@@ -28,7 +28,7 @@ async function requireShipWorker() {
 }
 
 function revalidateShip(): void {
-  for (const path of ["/floor/ship", "/shipments", "/orders", "/inventory", "/dashboard"]) revalidatePath(path);
+  for (const path of ["/floor/ship", "/shipments", "/orders", "/inventory", "/dashboard", "/finance"]) revalidatePath(path);
 }
 
 /** 찍은 라벨이 이 출고에 맞는지 본다(읽기 전용). 다른 품목이면 화면이 전체 화면으로 막는다. */

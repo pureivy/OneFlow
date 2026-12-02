@@ -1,6 +1,7 @@
 import type { Db } from "@/lib/db";
 import { seedBase, type SeedOptions } from "./base";
 import { seedDemoCompany } from "./demo-company";
+import { seedDemoFinance } from "./demo-finance";
 import { seedDemoHistory } from "./demo-history";
 import { seedDemoOrders } from "./demo-orders";
 import { seedDemoWork } from "./demo-work";
@@ -25,6 +26,8 @@ export const DEMO_STEPS: DemoStep[] = [
   // ── M9 출고·물류 ──
   // ── M5~M9 통합: 최근 30일의 발주·생산·입고·출고·반품 이력(재고 수량이 달라지므로 E2E 에서는 뺀다) ──
   { name: "M5~M9 최근 30일 업무 이력", run: seedDemoHistory, history: true },
+  // ── M10 재무: 이력이 만든 매출·매입 위에 입금·지급·진행 중인 구매발주(이력에 기대므로 같이 E2E 에서 뺀다) ──
+  { name: "M10 입금·지급·구매발주", run: seedDemoFinance, history: true },
 ];
 
 /**

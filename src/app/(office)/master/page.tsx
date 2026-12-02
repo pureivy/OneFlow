@@ -12,6 +12,8 @@ import { ItemMaster } from "@/modules/inventory/components/item-master";
 import { WarehouseMaster } from "@/modules/inventory/components/warehouse-master";
 import { searchItems, searchWarehouses } from "@/modules/inventory/queries";
 import { FilterBar, type FilterSelect } from "@/modules/master/components/filter-bar";
+import { ImportPanel } from "@/modules/master/components/import-panel";
+import { IMPORT_KINDS } from "@/modules/master/import-format";
 import { ACTIVE_FILTERS, firstParam, idParam, pickParam } from "@/modules/master/filters";
 import { EMPLOYEE_STATUS_LABELS, ITEM_TYPE_LABELS, PARTNER_REGION_LABELS } from "@/modules/master/labels";
 import { DepartmentMaster } from "@/modules/org/components/department-master";
@@ -20,7 +22,7 @@ import { EMPLOYEE_STATUS_FILTERS, listDepartmentOptions, searchDepartments, sear
 
 export const metadata: Metadata = { title: "기준정보" };
 
-const TAB_KEYS = ["departments", "employees", "partners", "items", "warehouses"] as const;
+const TAB_KEYS = ["departments", "employees", "partners", "items", "warehouses", "import"] as const;
 
 const TABS: TabItem[] = [
   { key: "departments", label: "부서" },
@@ -45,7 +47,11 @@ export default async function MasterPage({ searchParams }: PageProps<"/master">)
   if (!can(user, "master.view")) return <Forbidden />;
 
   const params = await searchParams;
-  const tab = pickTab(params.tab, TAB_KEYS, "departments");
+  // 가져오기(M11) 탭은 import.run 권한자에게만 나온다. 권한 없이 주소로 들어오면 첫 탭을 보여 준다.
+  const canImport = can(user, "import.run");
+  const picked = pickTab(params.tab, TAB_KEYS, "departments");
+  const tab = picked === "import" && !canImport ? "departments" : picked;
+  const tabs = canImport ? [...TABS, { key: "import", label: "가져오기" }] : TABS;
   const q = firstParam(params.q);
   const canEdit = can(user, "master.edit");
 
@@ -142,6 +148,9 @@ export default async function MasterPage({ searchParams }: PageProps<"/master">)
     content = (
       <ItemMaster rows={rows} canEdit={canEdit} filter={<FilterBar tab={tab} q={q} placeholder="코드·품목명·분류·바코드" selects={selects} />} />
     );
+  } else if (tab === "import") {
+    // 기초재고는 원장을 쓰므로 inventory.opening 이 있을 때만 고를 수 있다.
+    content = <ImportPanel kinds={IMPORT_KINDS.filter((k) => k !== "opening" || can(user, "inventory.opening"))} />;
   } else {
     const status = pickParam(params.status, ACTIVE_FILTERS, "all");
     const rows = await searchWarehouses({ q, status });
@@ -157,7 +166,7 @@ export default async function MasterPage({ searchParams }: PageProps<"/master">)
   return (
     <>
       <PageHeader title="기준정보" description="부서·직원·거래처·품목·창고" />
-      <LinkTabs tabs={TABS} current={tab} basePath="/master" />
+      <LinkTabs tabs={tabs} current={tab} basePath="/master" />
       {content}
     </>
   );

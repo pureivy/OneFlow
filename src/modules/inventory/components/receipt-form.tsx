@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { Table, TBody, TD, TH, THead } from "@/components/ui/table";
+import { formatQty } from "@/lib/decimal";
+import type { OpenPurchaseLine } from "@/modules/finance/queries";
 import { ActionForm, ActionSubmit } from "@/modules/master/components/action-form";
 import { registerPurchaseReceiptAction } from "../actions";
 import type { SupplierOption } from "../ops-queries";
@@ -23,14 +25,17 @@ type Line = {
   expiresTouched: boolean;
   supplierLotNo: string;
   unitPrice: string;
+  /** 골라 받는 구매발주 줄(없으면 "") */
+  poLineId: string;
 };
 
-const blank = (key: number): Line => ({ key, itemId: "", warehouseId: "", qty: "", manufacturedOn: "", expiresOn: "", expiresTouched: false, supplierLotNo: "", unitPrice: "" });
+const blank = (key: number): Line => ({ key, poLineId: "", itemId: "", warehouseId: "", qty: "", manufacturedOn: "", expiresOn: "", expiresTouched: false, supplierLotNo: "", unitPrice: "" });
 const isEmpty = (l: Line) => l.itemId === "" && l.qty.trim() === "";
 
 /**
  * 구매 입고(사무 화면). 공급처 1곳에서 받은 것을 여러 줄로 한 번에 넣는다. 줄마다 LOT 이 하나씩 만들어진다.
  * 패드 입고와 같은 처리(receivePurchase)를 쓴다. 단가 칸은 금액 권한자에게만 보인다.
+ * 진행 중인 구매발주가 있는 공급처면 줄마다 발주 줄을 고를 수 있다: 품목이 채워지고, 단가는 서버가 발주 줄에서 읽는다.
  * 요청 번호는 성공한 뒤에만 바꾼다(두 번 눌러도 한 번만 입고된다).
  */
 export function ReceiptForm({
@@ -38,10 +43,12 @@ export function ReceiptForm({
   lastSupplierId,
   items,
   warehouses,
+  openPurchaseLines,
   showCost,
   today,
   requestId: initialRequestId,
 }: {
+  openPurchaseLines: OpenPurchaseLine[];
   suppliers: SupplierOption[];
   lastSupplierId: number | null;
   items: ItemOption[];
@@ -54,7 +61,10 @@ export function ReceiptForm({
   const nextKey = React.useRef(2);
   const [lines, setLines] = React.useState<Line[]>([blank(1)]);
   const [requestId, setRequestId] = React.useState(initialRequestId);
+  const [partnerId, setPartnerId] = React.useState(lastSupplierId === null ? "" : String(lastSupplierId));
   const itemById = React.useMemo(() => new Map(items.map((i) => [String(i.id), i])), [items]);
+  const poLines = openPurchaseLines.filter((l) => String(l.partnerId) === partnerId);
+  const poLineById = new Map(poLines.map((l) => [String(l.lineId), l]));
 
   const suggest = (line: Line): Line => {
     if (line.expiresTouched) return line;
@@ -67,7 +77,7 @@ export function ReceiptForm({
   const filled = lines.filter((l) => !isEmpty(l));
   const expiredCount = filled.filter((l) => isExpiredOn(l.expiresOn, today)).length;
   const payload = JSON.stringify(
-    filled.map((l) => ({ itemId: l.itemId, warehouseId: l.warehouseId, qty: l.qty, manufacturedOn: l.manufacturedOn, expiresOn: l.expiresOn, supplierLotNo: l.supplierLotNo, unitPrice: showCost ? l.unitPrice : "" })),
+    filled.map((l) => ({ purchaseOrderLineId: poLineById.has(l.poLineId) ? l.poLineId : "", itemId: l.itemId, warehouseId: l.warehouseId, qty: l.qty, manufacturedOn: l.manufacturedOn, expiresOn: l.expiresOn, supplierLotNo: l.supplierLotNo, unitPrice: showCost ? l.unitPrice : "" })),
   );
 
   if (suppliers.length === 0 || items.length === 0 || warehouses.length === 0) {
@@ -94,7 +104,7 @@ export function ReceiptForm({
           <input type="hidden" name="lines" value={payload} />
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="공급처" htmlFor="receipt-partner" required error={errors?.partnerId}>
-              <Select id="receipt-partner" name="partnerId" defaultValue={lastSupplierId === null ? "" : String(lastSupplierId)}>
+              <Select id="receipt-partner" name="partnerId" value={partnerId} onChange={(e) => { setPartnerId(e.target.value); setLines((current) => current.map((l) => ({ ...l, poLineId: "" }))); }}>
                 <option value="">공급처 선택</option>
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>{s.code} · {s.name}</option>
@@ -108,16 +118,35 @@ export function ReceiptForm({
           <Table data-testid="receipt-lines">
             <THead>
               <tr>
-                <TH>품목</TH><TH>창고</TH><TH numeric>수량</TH><TH>제조일자</TH><TH>소비기한</TH><TH>공급처 LOT</TH>{showCost ? <TH numeric>단가(원)</TH> : null}<TH aria-label="줄 삭제" />
+                {poLines.length > 0 ? <TH>구매발주</TH> : null}<TH>품목</TH><TH>창고</TH><TH numeric>수량</TH><TH>제조일자</TH><TH>소비기한</TH><TH>공급처 LOT</TH>{showCost ? <TH numeric>단가(원)</TH> : null}<TH aria-label="줄 삭제" />
               </tr>
             </THead>
             <TBody>
               {lines.map((l, index) => {
                 const n = index + 1;
+                const poLine = poLineById.get(l.poLineId);
                 return (
                   <tr key={l.key}>
+                    {poLines.length > 0 ? (
+                      <TD>
+                        <Select
+                          aria-label={`${n}번째 줄 구매발주`}
+                          value={poLine ? l.poLineId : ""}
+                          onChange={(e) => {
+                            const picked = poLineById.get(e.target.value);
+                            update(l.key, picked ? { poLineId: e.target.value, itemId: String(picked.itemId), unitPrice: "" } : { poLineId: "" }, true);
+                          }}
+                          className="min-w-52"
+                        >
+                          <option value="">발주 없이 입고</option>
+                          {poLines.map((p) => (
+                            <option key={p.lineId} value={p.lineId}>{p.poNo} · {p.itemName} · 잔량 {formatQty(p.remainingQty)}{p.unit}</option>
+                          ))}
+                        </Select>
+                      </TD>
+                    ) : null}
                     <TD>
-                      <Select aria-label={`${n}번째 줄 품목`} value={l.itemId} onChange={(e) => update(l.key, { itemId: e.target.value }, true)} className="min-w-48">
+                      <Select aria-label={`${n}번째 줄 품목`} value={l.itemId} disabled={poLine !== undefined} onChange={(e) => update(l.key, { itemId: e.target.value }, true)} className="min-w-48">
                         <option value="">품목 선택</option>
                         {items.map((i) => (
                           <option key={i.id} value={i.id}>{i.code} · {i.name}</option>
@@ -150,7 +179,7 @@ export function ReceiptForm({
                     </TD>
                     {showCost ? (
                       <TD>
-                        <Input aria-label={`${n}번째 줄 단가`} value={l.unitPrice} onChange={(e) => update(l.key, { unitPrice: e.target.value })} inputMode="decimal" autoComplete="off" className="w-28 text-right" />
+                        <Input aria-label={`${n}번째 줄 단가`} disabled={poLine?.hasPrice === true} placeholder={poLine?.hasPrice ? "발주 단가" : undefined} value={poLine?.hasPrice ? "" : l.unitPrice} onChange={(e) => update(l.key, { unitPrice: e.target.value })} inputMode="decimal" autoComplete="off" className="w-28 text-right" />
                       </TD>
                     ) : null}
                     <TD>
@@ -165,6 +194,7 @@ export function ReceiptForm({
           </Table>
           <p className="text-sm text-muted">
             줄마다 LOT 이 하나씩 만들어지고 LOT 번호·라벨 번호가 자동으로 붙습니다. 소비기한을 비우면 제조일자와 품목의 기준일수로 계산합니다. 포장재는 날짜와 공급처 LOT 을 비워 두면 됩니다.
+            {poLines.length > 0 ? " 구매발주 줄을 고르면 발주한 단가로 매입이 만들어지고 발주의 잔량이 줄어듭니다." : ""}
           </p>
           {expiredCount > 0 ? (
             <p className="rounded-md bg-warning-soft px-3 py-2 text-sm text-ink" role="status">

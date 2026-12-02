@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gte, ilike, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import {
   appUser,
   bom,
@@ -13,7 +13,7 @@ import {
   type LotStatus,
   type MoveType,
 } from "@/db/schema";
-import { addDays, diffDays } from "@/lib/clock";
+import { addDays, diffDays, seoulStartOfDay } from "@/lib/clock";
 import { getDb, type DbOrTx } from "@/lib/db";
 import { dec, toQty } from "@/lib/decimal";
 import { getSetting } from "@/lib/settings";
@@ -518,15 +518,24 @@ export async function getStockAlerts(asOf: string, db: DbOrTx = getDb()) {
 
 // ───────────────────────── 입출고 내역 ─────────────────────────
 
-/** 최근 입출고 내역(원장). 최신순. */
-export async function listMovements(filter: { limit?: number; itemType?: ItemType | "all"; warehouseId?: number | null } = {}, db: DbOrTx = getDb()) {
+/** 내보내기(M11)가 기간 안의 원장 전부를 읽을 때 넘기는 건수 한도 */
+export const MOVEMENT_EXPORT_LIMIT = 200_000;
+
+/**
+ * 최근 입출고 내역(원장). 최신순. `from`·`to`(서울 날짜, 양 끝 포함)는 M11 의 내보내기가 쓴다.
+ * 화면은 `limit` 1,000건까지, 내보내기는 `MOVEMENT_EXPORT_LIMIT` 을 넘긴다.
+ */
+export async function listMovements(filter: { limit?: number; itemType?: ItemType | "all"; warehouseId?: number | null; from?: string | null; to?: string | null } = {}, db: DbOrTx = getDb()) {
   const conditions: (SQL | undefined)[] = [];
+  if (filter.from) conditions.push(gte(stockLedger.movedAt, seoulStartOfDay(filter.from)));
+  if (filter.to) conditions.push(lt(stockLedger.movedAt, seoulStartOfDay(addDays(filter.to, 1))));
   if (filter.itemType && filter.itemType !== "all") conditions.push(eq(item.itemType, filter.itemType));
   if (filter.warehouseId) conditions.push(eq(stockLedger.warehouseId, filter.warehouseId));
   return db
     .select({
       id: stockLedger.id,
       movedAt: stockLedger.movedAt,
+      itemCode: item.code,
       itemName: item.name,
       unit: item.unit,
       lotNo: lot.lotNo,
@@ -544,7 +553,7 @@ export async function listMovements(filter: { limit?: number; itemType?: ItemTyp
     .leftJoin(employee, eq(employee.id, appUser.employeeId))
     .where(and(...conditions))
     .orderBy(desc(stockLedger.id))
-    .limit(Math.min(Math.max(filter.limit ?? 200, 1), 1000));
+    .limit(Math.min(Math.max(filter.limit ?? 200, 1), filter.limit === MOVEMENT_EXPORT_LIMIT ? MOVEMENT_EXPORT_LIMIT : 1000));
 }
 export type MovementRow = Awaited<ReturnType<typeof listMovements>>[number];
 

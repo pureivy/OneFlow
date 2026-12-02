@@ -6,9 +6,13 @@ import { Forbidden } from "@/components/ui/forbidden";
 import { Select } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { LinkTabs, pickTab, type TabItem } from "@/components/ui/tabs";
+import { DownloadLink } from "@/modules/reports/components/download-link";
+import { canExport } from "@/modules/reports/export";
+
 import { ITEM_TYPES } from "@/db/schema";
 import { requireOfficeUser } from "@/lib/auth";
 import { can } from "@/lib/authz";
+import { listOpenPurchaseLines } from "@/modules/finance/queries";
 import { formatKoreanDate, today } from "@/lib/clock";
 import { BomBoard } from "@/modules/inventory/components/bom-board";
 import { MovementList } from "@/modules/inventory/components/movement-list";
@@ -132,16 +136,17 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
     content = <WarehouseStock rows={await getWarehouseStock(todayStr)} />;
   } else if (tab === "receive") {
     const showCost = can(user, "view_amount");
-    const [suppliers, lastSupplierId, items, warehouses, receipts] = await Promise.all([
+    const [suppliers, lastSupplierId, items, warehouses, receipts, openPurchaseLines] = await Promise.all([
       listSupplierOptions(),
       getLastSupplierId(),
       listItemOptions(),
       listWarehouseOptions(),
       listPurchaseReceipts({ limit: 50 }, { includeCost: showCost }),
+      listOpenPurchaseLines(),
     ]);
     content = (
       <div className="flex min-w-0 flex-col gap-8">
-        <ReceiptForm suppliers={suppliers} lastSupplierId={lastSupplierId} items={items} warehouses={warehouses} showCost={showCost} today={todayStr} requestId={newPadRequestId()} />
+        <ReceiptForm openPurchaseLines={openPurchaseLines} suppliers={suppliers} lastSupplierId={lastSupplierId} items={items} warehouses={warehouses} showCost={showCost} today={todayStr} requestId={newPadRequestId()} />
         <section className="flex min-w-0 flex-col gap-2">
           <h2 className="text-base font-semibold text-ink">최근 구매 입고</h2>
           <ReceiptList rows={receipts} showCost={showCost} />
@@ -161,7 +166,18 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
 
   return (
     <>
-      <PageHeader title="재고" description={`${formatKoreanDate(todayStr)} 기준`} />
+      <PageHeader
+        title="재고"
+        description={`${formatKoreanDate(todayStr)} 기준`}
+        actions={
+          // 내려받기(M11): 현재고는 단가가 담겨 export.run, 입출고 내역은 금액이 없어 재고를 보는 사무 전원
+          tab === "stock" && canExport(user, "stock") ? (
+            <DownloadLink dataset="stock" />
+          ) : tab === "moves" && canExport(user, "ledger") ? (
+            <DownloadLink dataset="ledger" label="이번 달 입출고 내역 내려받기(CSV)" />
+          ) : undefined
+        }
+      />
       <LinkTabs tabs={tabs} current={tab} basePath="/inventory" />
       {content}
     </>

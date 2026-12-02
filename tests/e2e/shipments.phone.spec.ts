@@ -62,17 +62,22 @@ test("/shipments 와 현황판 출고 패널이 390 폭에서 넘치지 않는�
     // 현황판: 출고 패널(물류 부서장은 금액 없이 건수만), 납기 지연·재고 부족 패널
     await page.goto("/dashboard");
     await expect(page.getByTestId("panel-shipping")).toBeVisible();
+    // 금액 권한이 없는 물류 부서장에게는 매출·미수금이 나오지 않고 확정 출고 건수만 나온다.
     await expect(page.getByTestId("panel-shipping")).not.toContainText("매출");
+    await expect(page.getByTestId("panel-shipping")).not.toContainText("미수금");
     await expect(page.getByTestId("sales-month")).toHaveText(/^이번 달 확정 출고\d+건$/);
     await expect(page.getByTestId("sales-by-partner")).toHaveCount(0);
     await expect(page.getByTestId("panel-risks")).toBeVisible();
     await expectNoHorizontalOverflow(page);
 
-    // 대표에게는 확정 출고 금액과 거래처별·제품별 표가 나온다. "매출"이라는 말은 쓰지 않는다(매출은 M10 부터).
+    // 대표에게는 매출(M10: sales_invoice 기준)·미수금·미지급금과 거래처별·제품별 매출 표가 나온다.
     await logout(page);
     await login(page, "ceo");
-    await expect(page.getByTestId("panel-shipping").getByTestId("sales-month")).toContainText("이번 달 확정 출고 금액");
-    await expect(page.getByTestId("panel-shipping")).not.toContainText("매출");
+    await expect(page.getByTestId("panel-shipping")).toContainText("출고·매출");
+    await expect(page.getByTestId("panel-shipping").getByTestId("sales-month")).toHaveText(/^이번 달 매출[\d,-]+원매출 \d+건$/);
+    await expect(page.getByTestId("panel-shipping").getByTestId("finance-receivable")).toContainText("미수금");
+    await expect(page.getByTestId("panel-shipping").getByTestId("finance-payable")).toContainText("미지급금");
+    await expect(page.getByTestId("sales-by-partner")).toContainText("이번 달 거래처별 매출");
     await expect(page.getByTestId("sales-by-partner")).toBeVisible();
     await expect(page.getByTestId("sales-by-item")).toBeVisible();
     await expectNoHorizontalOverflow(page);

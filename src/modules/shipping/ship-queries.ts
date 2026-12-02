@@ -24,7 +24,7 @@ import {
 } from "@/db/schema";
 import { addDays, seoulDate } from "@/lib/clock";
 import { getDb, type DbOrTx } from "@/lib/db";
-import { dec, toAmount, toQty } from "@/lib/decimal";
+import { dec, toQty } from "@/lib/decimal";
 import { getSetting } from "@/lib/settings";
 import { compareFefo, getAvailableQty, isLotAvailable, loadLotBalances, resolveScan } from "@/modules/inventory/queries";
 import { shipmentReservationsExcluding } from "@/modules/inventory/reservation";
@@ -33,7 +33,7 @@ import { getShippedAndPlanned } from "./queries";
 
 /**
  * 출고 화면·패드·현황판의 조회(M9). 읽기 전용이고 날짜가 들어가는 판정은 asOf 를 받는다.
- * 금액(명세서 합계·매출)은 호출하는 쪽이 `includeAmount: can(user, "view_amount")` 를 넘겼을 때만 채운다.
+ * 금액(명세서 합계)은 호출하는 쪽이 `includeAmount: can(user, "view_amount")` 를 넘겼을 때만 채운다.
  * `queries.ts`(발주 모듈이 가져다 쓰는 잎 파일)와 달리 이 파일은 재고 조회를 읽는다.
  */
 
@@ -425,27 +425,24 @@ export async function resolveShipScan(shipmentId: number, code: string, asOf: st
 
 // ───────────────────────── 현황판 ─────────────────────────
 
-export type SalesBucket = { count: number; amountKrw: string | null };
 export type ShippingSummary = {
   /** 오늘 출고 예정인 미확정 출고 */
   plannedToday: number;
   /** 출고 누락: 예정일이 지난 미확정 출고 */
   overdueOpen: number;
-  /** 오늘 확정한 출고 */
+  /** 오늘·이번 달(1일 ~ asOf) 확정한 출고 건수(교환·샘플 포함) */
   confirmedToday: number;
+  confirmedMonth: number;
   /** 확정 뒤 기준 일수가 지나도록 배송 완료가 아닌 출고 */
   deliveryLate: number;
   deliveryAlertDays: number;
-  /** 매출(출고 확정일 기준, 공급가 = 출고 수량 × 발주 단가 × 환율, 부가세 제외). 발주 출고만. view_amount 가 없으면 금액은 null */
-  salesToday: SalesBucket;
-  salesMonth: SalesBucket;
-  /** 이번 달 매출 상위(금액 권한자만) */
-  byPartner: { name: string; amountKrw: string }[] | null;
-  byItem: { name: string; qty: string; unit: string; amountKrw: string }[] | null;
 };
 
-/** 현황판 출고·매출 요약. 매출은 출고 확정일(서울) 기준이다. */
-export async function getShippingSummary(asOf: string, options: { includeAmount: boolean }, db: DbOrTx = getDb()): Promise<ShippingSummary> {
+/**
+ * 현황판 출고 요약(건수만). 금액은 여기서 세지 않는다 — M10 부터 매출은 `finance/queries.ts` 의 `getFinanceSummary`
+ * (sales_invoice 기준)가 준다.
+ */
+export async function getShippingSummary(asOf: string, db: DbOrTx = getDb()): Promise<ShippingSummary> {
   const [open] = await db
     .select({
       plannedToday: sql<number>`count(*) filter (where ${shipment.plannedOn} = ${asOf})::int`,
@@ -459,50 +456,20 @@ export async function getShippingSummary(asOf: string, options: { includeAmount:
     .select({ n: sql<number>`count(*)::int` })
     .from(shipment)
     .where(and(eq(shipment.status, "confirmed"), sql`${shipment.deliveryStatus} <> 'delivered'`, lt(confirmedDate, addDays(asOf, -alertDays))));
-
   const monthFrom = `${asOf.slice(0, 7)}-01`;
-  const rows = await db
+  const [confirmed] = await db
     .select({
-      shipmentId: shipment.id,
-      confirmedOn: sql<string>`${confirmedDate}::text`,
-      partnerName: partner.name,
-      itemName: item.name,
-      unit: item.unit,
-      qty: shipmentPick.pickedQty,
-      amountKrw: sql<string>`(${shipmentPick.pickedQty} * coalesce(${salesOrderLine.unitPrice}, 0) * coalesce(${salesOrder.exchangeRate}, 1))::text`,
+      today: sql<number>`count(*) filter (where ${confirmedDate} = ${asOf}::date)::int`,
+      month: sql<number>`count(*)::int`,
     })
-    .from(shipmentPick)
-    .innerJoin(shipmentLine, eq(shipmentLine.id, shipmentPick.shipmentLineId))
-    .innerJoin(shipment, eq(shipment.id, shipmentLine.shipmentId))
-    .innerJoin(partner, eq(partner.id, shipment.partnerId))
-    .innerJoin(item, eq(item.id, shipmentPick.itemId))
-    .leftJoin(salesOrderLine, eq(salesOrderLine.id, shipmentLine.salesOrderLineId))
-    .leftJoin(salesOrder, eq(salesOrder.id, shipment.salesOrderId))
+    .from(shipment)
     .where(and(eq(shipment.status, "confirmed"), sql`${confirmedDate} >= ${monthFrom}::date`, sql`${confirmedDate} <= ${asOf}::date`));
-
-  const bucket = (filter: (r: (typeof rows)[number]) => boolean): SalesBucket => {
-    const mine = rows.filter(filter);
-    return { count: new Set(mine.map((r) => r.shipmentId)).size, amountKrw: options.includeAmount ? toAmount(mine.reduce((s, r) => s.plus(r.amountKrw), dec(0))) : null };
-  };
-  const group = <K extends string>(key: (r: (typeof rows)[number]) => K) => {
-    const map = new Map<K, { amount: ReturnType<typeof dec>; qty: ReturnType<typeof dec>; unit: string }>();
-    for (const r of rows) {
-      const g = map.get(key(r)) ?? { amount: dec(0), qty: dec(0), unit: r.unit };
-      g.amount = g.amount.plus(r.amountKrw);
-      g.qty = g.qty.plus(r.qty);
-      map.set(key(r), g);
-    }
-    return [...map.entries()].sort((a, b) => b[1].amount.cmp(a[1].amount) || a[0].localeCompare(b[0])).slice(0, 5);
-  };
   return {
     plannedToday: open?.plannedToday ?? 0,
     overdueOpen: open?.overdueOpen ?? 0,
-    confirmedToday: bucket((r) => r.confirmedOn === asOf).count,
+    confirmedToday: confirmed?.today ?? 0,
+    confirmedMonth: confirmed?.month ?? 0,
     deliveryLate: late?.n ?? 0,
     deliveryAlertDays: alertDays,
-    salesToday: bucket((r) => r.confirmedOn === asOf),
-    salesMonth: bucket(() => true),
-    byPartner: options.includeAmount ? group((r) => r.partnerName).filter(([, g]) => g.amount.gt(0)).map(([name, g]) => ({ name, amountKrw: toAmount(g.amount) })) : null,
-    byItem: options.includeAmount ? group((r) => r.itemName).filter(([, g]) => g.amount.gt(0)).map(([name, g]) => ({ name, qty: toQty(g.qty), unit: g.unit, amountKrw: toAmount(g.amount) })) : null,
   };
 }

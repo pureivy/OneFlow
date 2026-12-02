@@ -4,6 +4,7 @@ import { auditLog, item, lot, partner, qcCheck, salesOrder, salesOrderChange, sa
 import { setTestClock } from "@/lib/clock";
 import { dec } from "@/lib/decimal";
 import { UserError } from "@/lib/errors";
+import { getFinanceSummary } from "@/modules/finance/queries";
 import { getAvailableQty } from "@/modules/inventory/queries";
 import { adjustStock, changeLotStatus, receiveStock, scrapStock, transferStock } from "@/modules/inventory/service";
 import { getOrderAttention, getOrderDemand, listOrderBoard } from "@/modules/orders/queries";
@@ -14,7 +15,7 @@ import { listMaterialCandidates } from "@/modules/production/result-queries";
 import { completeWorkOrder, registerProductionResult, startWorkOrder } from "@/modules/production/result-service";
 import { createWorkOrder, releaseWorkOrder } from "@/modules/production/service";
 import { WRONG_ITEM_MESSAGE } from "@/modules/shipping/labels";
-import { cancelShipment, confirmShipment, createReturn, createShipment, inspectReturn, pickShipment, reallocateShipment, receiveReturn, resetPick, saveShipmentInfo } from "@/modules/shipping/service";
+import { CONFIRMED_SALE_CANCEL_MESSAGE, cancelShipment, confirmShipment, createReturn, createShipment, inspectReturn, pickShipment, reallocateShipment, receiveReturn, resetPick, saveShipmentInfo } from "@/modules/shipping/service";
 import { getShipment, getShippingSummary, getStatement, listReturns, listShippableOrders, listShipments, resolveShipScan } from "@/modules/shipping/ship-queries";
 import { computeStatementAmounts } from "@/modules/shipping/statement";
 import { createFieldWorker, createTestUser, resetAndSeed, testDb } from "../helpers/db";
@@ -195,13 +196,14 @@ describe("출고·물류(M9)", () => {
     expect((await getOrderDemand(D9)).byLine.get(o.lines[0].id)).toMatchObject({ shipped: "316.000", remaining: "4.000" });
     expect((await getStatement(second.id))!.snapshot).toMatchObject({ supplyAmount: "3480000.00", vatAmount: "348000.00", totalAmount: "3828000.00", issuedOn: D9 });
 
-    // 현황판 매출(출고 확정일 기준, 공급가): 이번 달 9,480,000, 12-09 하루 3,480,000
-    const summary = await getShippingSummary(D9, { includeAmount: true });
-    expect(summary.salesMonth).toEqual({ count: 2, amountKrw: "9480000.00" });
-    expect(summary.salesToday).toEqual({ count: 1, amountKrw: "3480000.00" });
-    expect(summary.byPartner).toEqual([{ name: "[샘플] 거래처 A", amountKrw: "9480000.00" }]);
-    expect(summary.byItem).toEqual([{ name: "[샘플] 제품 1", qty: "316.000", unit: "박스", amountKrw: "9480000.00" }]);
-    expect((await getShippingSummary(D9, { includeAmount: false })).salesMonth).toEqual({ count: 2, amountKrw: null });
+    // 현황판 매출(M10: sales_invoice, 출고 확정일 기준 공급가): 이번 달 9,480,000, 12-09 하루 3,480,000. 미수금은 부가세 포함.
+    expect(await getShippingSummary(D9)).toMatchObject({ confirmedMonth: 2, confirmedToday: 1 });
+    const summary = (await getFinanceSummary(D9, { includeAmount: true }))!;
+    expect(summary).toMatchObject({ salesMonth: "9480000.00", salesToday: "3480000.00", salesMonthCount: 2, receivable: "10428000.00", payable: "0.00" });
+    expect(summary.byPartner).toEqual([{ partnerId: expect.any(Number), name: "[샘플] 거래처 A", amountKrw: "9480000.00" }]);
+    expect(summary.byItem).toEqual([{ itemId: expect.any(Number), name: "[샘플] 제품 1", qty: "316.000", unit: "박스", amountKrw: "9480000.00" }]);
+    // 금액 권한이 없으면 조회 함수가 금액을 주지 않는다.
+    expect(await getFinanceSummary(D9, { includeAmount: false })).toBeNull();
 
     // ── 8. 320 → 316: 이력 2건, 발주 종결, 지연 0 ──
     await expect(changeQty(o.id, "315", "[테스트] 하한 아래", at9)).rejects.toThrow(UserError);
@@ -294,7 +296,8 @@ describe("출고·물류(M9)", () => {
     await pickAll(s.id);
     await confirm(s.id);
     expect((await getStatement(s.id))!.snapshot).toMatchObject({ supplyAmount: "0.00", vatAmount: "0.00", totalAmount: "0.00", orderNo: null });
-    expect((await getShippingSummary(TODAY, { includeAmount: true })).salesToday).toEqual({ count: 1, amountKrw: "0.00" });
+    expect(await getShippingSummary(TODAY)).toMatchObject({ confirmedToday: 1 });
+    expect((await getFinanceSummary(TODAY, { includeAmount: true }))!).toMatchObject({ salesToday: "0.00", salesMonthCount: 0 });
 
     const o = await order("2", { partner: "C002", item: "FG-002" });
     const sh = await plan(o.id, [{ salesOrderLineId: o.lines[0].id, qty: "2" }]);
@@ -302,7 +305,7 @@ describe("출고·물류(M9)", () => {
     expect((await confirm(sh.id)).orderStatus).toBe("closed");
     expect((await getStatement(sh.id))!.snapshot).toMatchObject({ currency: "USD", supplyAmount: "60000.00", vatAmount: "0.00", totalAmount: "60000.00" });
     // 매출은 원화 환산(2 × 30,000 × 1,400)
-    expect((await getShippingSummary(TODAY, { includeAmount: true })).salesToday.amountKrw).toBe("84000000.00");
+    expect((await getFinanceSummary(TODAY, { includeAmount: true }))!.salesToday).toBe("84000000.00");
 
     // 순수 계산: 원화는 원 단위, 그 밖은 소수 둘째 자리
     expect(computeStatementAmounts([{ itemCode: "X", itemName: "x", spec: null, unit: "kg", qty: "1.5", unitPrice: "333.33" }], { currency: "KRW", taxFree: false })).toMatchObject({ supplyAmount: "500.00", vatAmount: "50.00", totalAmount: "550.00" });
@@ -497,24 +500,38 @@ describe("출고·물류(M9)", () => {
     expect((await getStatement(ex.id))!.snapshot.lines[0]).toMatchObject({ qty: "25.000", unitPrice: "0.00" });
     expect(await available("FG-001")).toBe("5.000");
     // 매출은 발주 출고 100 × 30,000 뿐이다.
-    expect((await getShippingSummary(TODAY, { includeAmount: true })).salesMonth.amountKrw).toBe("3000000.00");
+    expect((await getFinanceSummary(TODAY, { includeAmount: true }))!.salesMonth).toBe("3000000.00");
     // 일반 반품에서는 교환 출고를 만들 수 없다.
     const r2 = await ret([{ shipmentPickId: picks[0].id, qty: "1" }]);
     await expect(tx((t) => createShipment(t, { actor: logistics, input: { kind: "exchange", salesReturnId: r2.id, plannedOn: TODAY, lines: [{ itemId: items["FG-001"], qty: "1" }] }, today: TODAY, now: NOW }))).rejects.toThrow(/교환으로 접수한 반품/);
   });
 
-  it("확정 출고 취소: 나간 수량이 원 LOT 으로 돌아오고 발주 종결이 풀린다. 명세서는 열리지 않는다", async () => {
+  it("확정된 발주 출고는 매출이 생겨 취소할 수 없다(반품으로 처리). 재고·발주·명세서는 그대로다", async () => {
     const o = await order("120");
     const sh = await plan(o.id, [{ salesOrderLineId: o.lines[0].id, qty: "120" }]);
     await pickAll(sh.id);
     expect((await confirm(sh.id)).orderStatus).toBe("closed");
+    expect(await available("FG-001")).toBe("0.000");
+    const before = await ledgerCount();
+    await expect(tx((t) => cancelShipment(t, { actor: logistics, shipmentId: sh.id, reason: "[테스트] 오출고", now: NOW }))).rejects.toThrow(CONFIRMED_SALE_CANCEL_MESSAGE);
+    expect(await ledgerCount()).toBe(before);
+    expect(await available("FG-001")).toBe("0.000");
+    expect((await testDb().select().from(salesOrder).where(eq(salesOrder.id, o.id)))[0].status).toBe("closed");
+    expect((await getShipment(sh.id, TODAY, { includeAmount: true }))!).toMatchObject({ status: "confirmed", totalAmount: "3960000.00" });
+    expect((await getFinanceSummary(TODAY, { includeAmount: true }))!.salesMonth).toBe("3600000.00");
+  });
+
+  it("확정한 샘플 출고(매출 없음) 취소: 나간 수량이 원 LOT 으로 돌아오고 명세서는 열리지 않는다", async () => {
+    const sh = await sample([{ itemId: items["FG-001"], qty: "120" }]);
+    await pickAll(sh.id);
+    expect((await confirm(sh.id)).orderStatus).toBeNull();
     expect(await available("FG-001")).toBe("0.000");
     await tx((t) => saveShipmentInfo(t, { actor: logistics, input: { shipmentId: sh.id, deliveryMethod: "courier", carrier: "CJ대한통운", trackingNo: "1234-5678-9012", deliveryStatus: "delivered" }, today: TODAY, now: NOW }));
     expect((await getShipment(sh.id, TODAY, { includeAmount: false }))!).toMatchObject({ deliveryStatus: "delivered", deliveredOn: TODAY, trackingUrl: "https://trace.cjlogistics.com/next/tracking.html?wblNo=123456789012" });
 
     await tx((t) => cancelShipment(t, { actor: logistics, shipmentId: sh.id, reason: "[테스트] 오출고", now: NOW }));
     expect(await available("FG-001")).toBe("120.000");
-    // 변경마다 감사 기록: 계획 등록(create) · 스캔 · 확정(status) · 배송 정보(update) · 취소(status, 사유)
+    // 변경마다 감사 기록: 계획 등록(create) · 확정(status) · 배송 정보(update) · 취소(status, 사유)
     const audits = await testDb().select({ action: auditLog.action, reason: auditLog.reason, actorUserId: auditLog.userId }).from(auditLog).where(and(eq(auditLog.entityTable, "shipment"), eq(auditLog.entityId, String(sh.id)))).orderBy(asc(auditLog.id));
     expect(audits.map((x) => x.action)).toEqual(["create", "status", "update", "status"]);
     expect(audits[3]).toMatchObject({ reason: "[테스트] 오출고", actorUserId: logistics.id });
@@ -522,32 +539,29 @@ describe("출고·물류(M9)", () => {
     const [l1, l2] = await lotsOf("FG-001");
     const sums = await testDb().select({ lotId: stockLedger.lotId, qty: sql<string>`sum(${stockLedger.qty})::text` }).from(stockLedger).where(inArray(stockLedger.lotId, [l1.id, l2.id])).groupBy(stockLedger.lotId).orderBy(stockLedger.lotId);
     expect(sums.map((s) => s.qty)).toEqual(["80.000", "40.000"]);
-    expect((await testDb().select().from(salesOrder).where(eq(salesOrder.id, o.id)))[0].status).toBe("confirmed");
     expect(await getStatement(sh.id)).toBeNull();
     expect((await getShipment(sh.id, TODAY, { includeAmount: true }))!).toMatchObject({ status: "cancelled", statementNo: null, totalAmount: null, deliveryStatus: "preparing" });
-    expect((await getShippingSummary(TODAY, { includeAmount: true })).salesMonth).toEqual({ count: 0, amountKrw: "0.00" });
-    // 취소한 뒤 같은 발주로 다시 계획할 수 있다.
-    expect((await plan(o.id, [{ salesOrderLineId: o.lines[0].id, qty: "120" }])).shortages).toEqual([]);
+    expect(await getShippingSummary(TODAY)).toMatchObject({ confirmedMonth: 0 });
   });
 
   it("배송·주의: 예정일이 지난 미확정 출고(출고 누락), 확정 뒤 3일이 지나도록 배송 미완료", async () => {
     const s = await sample([{ itemId: items["FG-002"], qty: "2" }]);
     await expect(tx((t) => saveShipmentInfo(t, { actor: logistics, input: { shipmentId: s.id, deliveryStatus: "in_transit" }, today: TODAY, now: NOW }))).rejects.toThrow(/출고를 확정한 뒤/);
     await expect(tx((t) => createShipment(t, { actor: logistics, input: { kind: "sample", partnerId: partners["C001"], plannedOn: "2026-11-30", lines: [{ itemId: items["FG-002"], qty: "1" }] }, today: TODAY, now: NOW }))).rejects.toThrow(/오늘 이후/);
-    expect(await getShippingSummary(TODAY, { includeAmount: false })).toMatchObject({ plannedToday: 1, overdueOpen: 0, confirmedToday: 0, deliveryLate: 0 });
-    expect(await getShippingSummary("2026-12-02", { includeAmount: false })).toMatchObject({ plannedToday: 0, overdueOpen: 1 });
+    expect(await getShippingSummary(TODAY)).toMatchObject({ plannedToday: 1, overdueOpen: 0, confirmedToday: 0, deliveryLate: 0 });
+    expect(await getShippingSummary("2026-12-02")).toMatchObject({ plannedToday: 0, overdueOpen: 1 });
     expect((await listShipments({ view: "open" }, "2026-12-02", { includeAmount: false }))[0].overdue).toBe(true);
     expect(await listShipments({ view: "open", plannedUntil: "2026-11-30" }, TODAY, { includeAmount: false })).toEqual([]);
 
     await pickAll(s.id);
     await confirm(s.id);
-    expect(await getShippingSummary(TODAY, { includeAmount: false })).toMatchObject({ plannedToday: 0, confirmedToday: 1, deliveryLate: 0 });
+    expect(await getShippingSummary(TODAY)).toMatchObject({ plannedToday: 0, confirmedToday: 1, deliveryLate: 0 });
     // 확정일 + 3일(12-04)까지는 괜찮고 12-05 부터 주의
-    expect((await getShippingSummary("2026-12-04", { includeAmount: false })).deliveryLate).toBe(0);
-    expect((await getShippingSummary("2026-12-05", { includeAmount: false })).deliveryLate).toBe(1);
+    expect((await getShippingSummary("2026-12-04")).deliveryLate).toBe(0);
+    expect((await getShippingSummary("2026-12-05")).deliveryLate).toBe(1);
     expect((await getShipment(s.id, "2026-12-05", { includeAmount: false }))!.deliveryLate).toBe(true);
     await tx((t) => saveShipmentInfo(t, { actor: logistics, input: { shipmentId: s.id, deliveryStatus: "delivered" }, today: "2026-12-05", now: NOW }));
-    expect((await getShippingSummary("2026-12-05", { includeAmount: false })).deliveryLate).toBe(0);
+    expect((await getShippingSummary("2026-12-05")).deliveryLate).toBe(0);
   });
 
   it("미확정 교환·샘플 출고가 잡은 수량은 필요수량의 가용재고에서 빠진다(D1). 확정·취소하면 이중으로 빼지 않는다", async () => {

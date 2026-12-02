@@ -106,6 +106,12 @@ export const PAGE_MATRIX: Record<string, PageRule> = {
   // M9 출고·물류: shipment.view 는 사무 전원. 계획·반품 버튼은 화면 안에서 shipment.plan·return.manage 로 가른다. 패드 출고는 PIN 작업자만.
   "/shipments": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
   "/floor/ship": { expect: row<PageOutcome>({ anon: "→/login", office: "→/dashboard", floor: "→/floor", "floor+worker": "ok" }) },
+  // M10 구매·재무: 화면은 purchase.view(사무 전원 — 구매발주 탭). 매출·매입·입금·지급·잔액 탭은 화면 안에서 finance.view 로 가른다.
+  "/finance": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M11 보고(월 손익·수익성·생산원가·자금 현황): report.view + view_amount(대표, 관리·영업). 생산·물류는 권한 없음 화면.
+  "/reports": {
+    expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor", "manager:production": "forbidden", "manager:logistics": "forbidden", "staff:production": "forbidden", "staff:logistics": "forbidden" }),
+  },
 };
 
 // ── Route Handler ───────────────────────────────────────────────────────────
@@ -126,6 +132,13 @@ export const HANDLER_MATRIX: Record<string, HandlerRule> = {
   "GET /api/shipments/[id]/statement.pdf": {
     sample: "/api/shipments/999999999/statement.pdf",
     expect: row<number>({ anon: 401, office: 404, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
+  },
+  // M11 내보내기(CSV): 표에서는 금액 데이터셋(sales)으로 요청한다 — export.run + view_amount(대표, 관리·영업).
+  // 확장자가 없는 /api 경로라 쿠키가 없으면 proxy 가 401 을 돌려준다. 금액이 없는 ledger(inventory.view)와 없는 데이터셋(404)은
+  // tests/integration/reports.test.ts(runExport)와 tests/e2e/reports.desktop.spec.ts 가 따로 본다.
+  "GET /api/export/[dataset]": {
+    sample: "/api/export/sales",
+    expect: row<number>({ anon: 401, office: 200, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
   },
   "GET /api/files/[...key]": { sample: "/api/files/none/00000000-0000-4000-8000-000000000000.png", expect: row<number>({ anon: 401, office: 404, floor: 404 }) },
 };
@@ -193,6 +206,9 @@ const PRODUCTION_PLAN = row<ActionOutcome>({
   "staff:production": "pass",
   "manager:admin": "pass",
 });
+
+const PURCHASE_EDIT = row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:admin(일반)": "pass", "staff:admin": "pass", "manager:production": "pass", "staff:production": "pass", "manager:logistics": "pass", "staff:logistics": "pass" });
+const FINANCE_EDIT = row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:admin(일반)": "pass", "staff:admin": "pass" });
 
 /** 키는 "프로젝트 루트 기준 파일 경로#함수 이름" */
 export const ACTION_MATRIX: Record<string, ActionRule> = {
@@ -402,4 +418,17 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   "src/modules/shipping/floor-actions.ts#floorPickAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
   "src/modules/shipping/floor-actions.ts#floorResetPickAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
   "src/modules/shipping/floor-actions.ts#floorConfirmShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  // M10 재무: 구매발주 등록·수정·취소·종결 = purchase.edit(관리·생산·물류 부서장·직원 + 대표·시스템 관리자). 단가는 service 가 view_amount 권한자의 것만 받는다.
+  "src/modules/finance/actions.ts#savePurchaseOrderAction": { expect: PURCHASE_EDIT },
+  "src/modules/finance/actions.ts#cancelPurchaseOrderAction": { expect: PURCHASE_EDIT },
+  "src/modules/finance/actions.ts#closePurchaseOrderAction": { expect: PURCHASE_EDIT },
+  // 입금·지급 등록·삭제, 단가 미입력 입고의 단가 입력 = finance.edit(관리 부서장·직원 + 대표·시스템 관리자)
+  "src/modules/finance/actions.ts#createPaymentAction": { expect: FINANCE_EDIT },
+  "src/modules/finance/actions.ts#deletePaymentAction": { expect: FINANCE_EDIT },
+  "src/modules/finance/actions.ts#setReceiptPriceAction": { expect: FINANCE_EDIT },
+  // M11 월 손익의 기타비용 입력·삭제 = finance.edit
+  "src/modules/reports/actions.ts#savePeriodCostAction": { expect: FINANCE_EDIT },
+  "src/modules/reports/actions.ts#deletePeriodCostAction": { expect: FINANCE_EDIT },
+  // M11 가져오기(품목·거래처·기초재고 CSV) = import.run(대표, 관리 부서장, 시스템 관리자 — master.edit 와 같은 범위)
+  "src/modules/master/import-actions.ts#importCsvAction": { expect: MASTER_EDIT },
 };

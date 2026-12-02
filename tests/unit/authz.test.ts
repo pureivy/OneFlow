@@ -246,6 +246,60 @@ describe("can", () => {
     expect(can(ceo, "user.manage")).toBe(true);
   });
 
+  it("재무: 조회는 금액 조회 범위(영업·관리), 입금·지급·기타비용·단가 입력은 대표·시스템 관리자·관리 부서장/직원", () => {
+    for (const role of ["manager", "staff"] as const) {
+      for (const fn of FUNCTIONS) {
+        expect(can(user(role, fn), "finance.view"), `${role}/${fn}`).toBe(can(user(role, fn), "view_amount"));
+        expect(can(user(role, fn), "finance.edit"), `${role}/${fn}`).toBe(fn === "admin");
+      }
+    }
+    expect(can(user("staff", "sales"), "finance.view")).toBe(true);
+    expect(can(user("manager", "sales"), "finance.edit")).toBe(false);
+    expect(can(user("staff", null), "finance.view")).toBe(false);
+    for (const action of ["finance.view", "finance.edit"] as const) {
+      expect(can(ceo, action), action).toBe(true);
+      expect(can(user("staff", "other", true), action), action).toBe(true);
+      expect(can(floor, action), action).toBe(false);
+    }
+  });
+
+  it("구매발주: 조회는 사무 전원(현장 단말 불가), 등록은 대표·시스템 관리자·관리/생산/물류 부서장·직원", () => {
+    for (const role of ["manager", "staff"] as const) {
+      for (const fn of FUNCTIONS) {
+        expect(can(user(role, fn), "purchase.view"), `${role}/${fn}`).toBe(true);
+        expect(can(user(role, fn), "purchase.edit"), `${role}/${fn}`).toBe(["admin", "production", "logistics"].includes(fn));
+      }
+    }
+    expect(can(user("staff", null), "purchase.view")).toBe(true);
+    expect(can(user("staff", null), "purchase.edit")).toBe(false);
+    // 구매발주를 등록하는 생산·물류는 금액을 보지 못한다(단가는 비워 두고 금액 권한자가 채운다).
+    expect(can(user("manager", "production"), "view_amount")).toBe(false);
+    for (const action of ["purchase.view", "purchase.edit"] as const) {
+      expect(can(ceo, action), action).toBe(true);
+      expect(can(floor, action), action).toBe(false);
+    }
+  });
+
+  it("수익성·손익·내보내기는 금액 조회 범위, 가져오기는 기준정보 수정 범위와 같다", () => {
+    for (const role of ["manager", "staff"] as const) {
+      for (const fn of [...FUNCTIONS, null]) {
+        const who = user(role, fn);
+        expect(can(who, "report.view"), `${role}/${fn}`).toBe(can(who, "view_amount"));
+        expect(can(who, "export.run"), `${role}/${fn}`).toBe(can(who, "view_amount"));
+        expect(can(who, "import.run"), `${role}/${fn}`).toBe(can(who, "master.edit"));
+      }
+    }
+    expect(can(user("manager", "admin"), "import.run")).toBe(true);
+    expect(can(user("staff", "admin"), "import.run")).toBe(false);
+    expect(can(user("staff", "sales"), "export.run")).toBe(true);
+    expect(can(user("manager", "logistics"), "report.view")).toBe(false);
+    for (const action of ["report.view", "export.run", "import.run"] as const) {
+      expect(can(ceo, action), action).toBe(true);
+      expect(can(user("staff", "other", true), action), action).toBe(true);
+      expect(can(floor, action), action).toBe(false);
+    }
+  });
+
   it("부서 단위 권한(canForDepartment): 부서장은 자기 부서만, 대표·시스템 관리자는 모든 부서", () => {
     const scoped = (role: Role, fn: DepartmentFunction | null, departmentId: number | null, isAdmin = false) => ({
       ...user(role, fn, isAdmin),

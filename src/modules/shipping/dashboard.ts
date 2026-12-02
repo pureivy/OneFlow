@@ -5,13 +5,14 @@ import type { AttentionSource, DashboardContext } from "@/modules/dashboard/type
 import { getShippingSummary } from "./ship-queries";
 
 /**
- * 현황판이 쓰는 출고 조회(M9). 출고·매출 패널과 "주의 필요"가 같은 요약을 쓰므로 한 요청 안에서는 한 번만 읽는다(React cache).
- * 출고 현황은 전 부서가 같이 보는 정보라 범위(ctx.scope)로 좁히지 않는다. 매출 금액만 view_amount 로 가른다.
+ * 현황판이 쓰는 출고 조회(M9). 출고 패널과 "주의 필요"가 같은 요약을 쓰므로 한 요청 안에서는 한 번만 읽는다(React cache).
+ * 출고 현황은 전 부서가 같이 보는 정보라 범위(ctx.scope)로 좁히지 않는다. 건수만 있고 금액은 없다
+ * (매출 금액은 `finance/dashboard.ts` 의 `loadFinanceSummary` 가 view_amount 권한자에게만 준다).
  */
-const shippingSummary = cache((asOf: string, includeAmount: boolean) => getShippingSummary(asOf, { includeAmount }));
+const shippingSummary = cache((asOf: string) => getShippingSummary(asOf));
 
 export function loadShippingSummary(ctx: DashboardContext) {
-  return shippingSummary(ctx.asOf, can(ctx.user, "view_amount"));
+  return shippingSummary(ctx.asOf);
 }
 
 /** 출고 누락(예정일이 지났는데 확정하지 않은 출고)과 배송 미완료(확정 뒤 기준 일수 경과). 저장하지 않고 조회 때 계산한다. */

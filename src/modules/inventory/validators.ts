@@ -233,6 +233,8 @@ export const floorReceiveSchema = z
     manufacturedOn: optionalDate,
     expiresOn: optionalDate,
     supplierLotNo: optionalText(50),
+    /** 구매발주 줄을 골라 받는 입고(M10). 단가는 서버가 그 줄에서 읽는다. */
+    purchaseOrderLineId: optionalId,
   })
   .refine(datesInOrder, DATES_ORDER_ISSUE);
 
@@ -247,6 +249,7 @@ export const receiptLineSchema = z
     expiresOn: optionalDate,
     supplierLotNo: optionalText(50),
     unitPrice: optionalUnitCost,
+    purchaseOrderLineId: optionalId,
   })
   .refine(datesInOrder, DATES_ORDER_ISSUE);
 

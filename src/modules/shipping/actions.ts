@@ -16,7 +16,7 @@ import { cancelShipmentSchema, createReturnSchema, createShipmentSchema, inspect
  * - 스캔과 출고 확정은 패드 액션(floor-actions.ts)만 한다. 사무 화면에서는 확정하지 않는다(오출고 방지의 스캔을 건너뛰지 않게).
  */
 function revalidateShipping(): void {
-  for (const path of ["/shipments", "/floor/ship", "/orders", "/inventory", "/dashboard"]) revalidatePath(path);
+  for (const path of ["/shipments", "/floor/ship", "/orders", "/inventory", "/dashboard", "/finance"]) revalidatePath(path);
 }
 
 const shortageText = (shortages: { itemName: string; unit: string; shortage: string }[]) =>

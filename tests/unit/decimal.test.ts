@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cmp, dec, formatAmount, formatQty, isZero, maxDec, parseDecimal, sum, toAmount, toQty } from "@/lib/decimal";
+import { cmp, dec, formatAmount, formatQty, formatWon, isZero, maxDec, parseDecimal, sum, toAmount, toQty } from "@/lib/decimal";
 
 describe("decimal", () => {
   it("문자열 numeric 을 오차 없이 계산한다", () => {
@@ -47,5 +47,15 @@ describe("decimal", () => {
     expect(formatAmount("6600000.00")).toBe("6,600,000");
     expect(formatAmount("1234.50")).toBe("1,234.50");
     expect(formatAmount("-3828000")).toBe("-3,828,000");
+  });
+
+  it("formatWon: 원 단위로 반올림해 보여 준다(보고 화면용)", () => {
+    expect(formatWon("287755.20")).toBe("287,755");
+    expect(formatWon("1784082.50")).toBe("1,784,083");
+    expect(formatWon("-1784082.50")).toBe("-1,784,083");
+    expect(formatWon("6600000.00")).toBe("6,600,000");
+    expect(formatWon("-0.40")).toBe("0");
+    expect(formatWon("0.49")).toBe("0");
+    expect(formatWon(null)).toBe("");
   });
 });

@@ -167,7 +167,7 @@ describe("생산 실적(M7)", () => {
     expect(hidden.outputLots).toEqual([expect.objectContaining({ lotNo: made.lotNo, status: "released", qty: "196.000", unitCost: null })]);
     expect(hidden.inputLots.map((l) => [l.itemCode, l.qty])).toEqual([["PK-001", "200.000"], ["RM-001", "410.000"], ["SM-001", "100.000"]]);
     const shown = (await getWorkOrderExecution(id, { includeAmount: true }))!;
-    expect(shown.cost).toEqual({ materialCost: "1840000.00", laborCost: "120000.00", unitCost: "10000.00" });
+    expect(shown.cost).toEqual({ materialCost: "1840000.00", laborCost: "120000.00", unitCost: "10000.00", hasUncostedMaterial: false, uncostedLotNos: [] });
     expect(shown.outputLots[0].unitCost).toBe("10000.00");
 
     const progress = await getProductionProgress(TODAY);
@@ -511,6 +511,12 @@ describe("생산 실적(M7)", () => {
     const audits = await testDb().select().from(auditLog).where(and(eq(auditLog.entityTable, "work_order"), eq(auditLog.entityId, String(id)), eq(auditLog.action, "status")));
     const last = audits[audits.length - 1].after as { uncostedLotIds: number[] };
     expect(last.uncostedLotIds).toEqual([noCost.lotId]);
+    // 화면 표시용 파생값: 금액 권한자에게만, 감사 기록에서 읽는다. 뒤에 LOT 단가가 채워져도 표시는 남는다(확정 원가는 다시 계산하지 않는다).
+    const [noCostLot] = await testDb().select().from(lot).where(eq(lot.id, noCost.lotId));
+    expect((await getWorkOrderExecution(id, { includeAmount: true }))!.cost).toEqual({ materialCost: "85000.00", laborCost: order.laborCost, unitCost: order.unitCost, hasUncostedMaterial: true, uncostedLotNos: [noCostLot.lotNo] });
+    expect((await getWorkOrderExecution(id, { includeAmount: false }))!.cost).toBeNull();
+    await testDb().update(lot).set({ unitCost: "500.00" }).where(eq(lot.id, noCost.lotId));
+    expect((await getWorkOrderExecution(id, { includeAmount: true }))!.cost).toMatchObject({ materialCost: "85000.00", hasUncostedMaterial: true });
   });
 
   it("점검 항목 관리와 표준 가공비 단가", async () => {

@@ -230,10 +230,15 @@ test("패드 스캔 출고: 다른 품목 차단 → 오래된 LOT 경고 → �
     expect(pdf.headers()["content-type"]).toBe("application/pdf");
     const text = await pdfTextOf(pdf);
     for (const expected of ["거래명세서", first.shipment_no, order.order_no, "[샘플]거래처A", "[샘플]반제품1", "8,000", "800", "8,800"]) expect(text, expected).toContain(expected);
-    // 현황판: 출고 패널에 이번 달 확정 출고 금액이 있다(이 스펙의 8,000 이상). "매출"이라고 쓰지 않는다.
+    // 출고 확정과 함께 매출이 1건 생긴다(M10): 금액은 명세서와 같다. /finance 의 매출 탭에 나온다.
+    expect(await e2eQuery<{ kind: string; supply: string; total: string }>("select kind, supply_amount_krw::text as supply, total_amount_krw::text as total from sales_invoice where shipment_id = $1", [first.id])).toEqual([{ kind: "sale", supply: "8000.00", total: "8800.00" }]);
+    await page.goto("/finance");
+    await expect(page.getByTestId("sales-invoice-row").filter({ hasText: first.shipment_no })).toContainText("8,800");
+    // 현황판: 출고·매출 패널에 이번 달 매출(sales_invoice 기준. 이 스펙의 8,000 이상)과 제품별 매출이 있다.
     await page.goto("/dashboard");
-    await expect(page.getByTestId("panel-shipping").getByTestId("sales-month")).toContainText("확정 출고 금액");
-    await expect(page.getByTestId("panel-shipping")).not.toContainText("매출");
+    await expect(page.getByTestId("panel-shipping")).toContainText("출고·매출");
+    await expect(page.getByTestId("panel-shipping").getByTestId("sales-month")).toContainText("이번 달 매출");
+    await expect(page.getByTestId("panel-shipping").getByTestId("finance-receivable")).toContainText("미수금");
     await expect(page.getByTestId("sales-by-item")).toContainText(ITEM);
 
     // ── 5. 패드: 잔량 2kg 출고는 현장 홈에서 클릭 4번(출고 타일 · 카드 · 담기 · 확정) 안에 끝난다 ──
@@ -287,10 +292,9 @@ test("패드 스캔 출고: 다른 품목 차단 → 오래된 LOT 경고 → �
     await returnQty.fill("1");
     await page.getByTestId("return-submit").click();
     await expect(page.getByTestId("shipment-detail").getByTestId("shipment-pick").filter({ hasText: older.lot_no })).toContainText("반품 1");
-    // 반품이 접수된 확정 출고는 취소할 수 없다.
-    await page.locator("#cancel-reason").fill("[E2E] 취소 시도");
-    await page.getByTestId("shipment-cancel-submit").click();
-    await expect(page.getByRole("dialog").getByTestId("form-message")).toContainText("반품·교환이 접수된 출고");
+    // 확정한 발주 출고는 매출이 만들어져 취소할 수 없다(M10). 취소 폼 대신 안내가 나온다.
+    await expect(page.getByTestId("shipment-cancel-blocked")).toContainText("매출이 만들어져 취소할 수 없습니다");
+    await expect(page.getByTestId("shipment-cancel-submit")).toHaveCount(0);
 
     await page.goto("/shipments?tab=returns");
     const returnCard = page.getByTestId("return-card").filter({ hasText: first.shipment_no });

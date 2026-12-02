@@ -52,6 +52,9 @@ export async function floorReceiveAction(_prev: ActionResult<FloorReceiveData> |
     );
     revalidateStock();
     revalidatePath("/labels");
+    // 발주 줄로 받으면 구매발주 잔량·매입이, 단가 없이 받으면 단가 미입력 입고가 바뀐다(M10).
+    revalidatePath("/finance");
+    revalidatePath("/floor/receive");
     const [received] = result.lines;
     return {
       ok: true,

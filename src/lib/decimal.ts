@@ -81,3 +81,14 @@ export function formatAmount(value: DecimalInput | null | undefined): string {
   const fixed = dec(value).toFixed(AMOUNT_SCALE).replace(/\.00$/, "");
   return group(fixed === "-0" ? "0" : fixed);
 }
+
+/**
+ * 화면 표시용 원화 금액(원 단위): 소수 첫째 자리에서 반올림해 천 단위로 끊는다. 예: "287755.20" → "287,755"
+ * 보고 화면의 합계처럼 원 미만이 의미 없는 곳에만 쓴다(저장·계산·내보내기는 소수 둘째 자리 그대로다).
+ * 줄마다 반올림하므로 표의 줄을 더한 값이 합계 줄과 1원 안팎 다를 수 있다.
+ */
+export function formatWon(value: DecimalInput | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "";
+  const fixed = dec(value).round(0, 1).toFixed(0);
+  return group(fixed === "-0" ? "0" : fixed);
+}
