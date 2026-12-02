@@ -65,6 +65,45 @@ export function splitForLineBreak(word: string): string[] {
   return parts;
 }
 
+/** 좁은 칸에서 영문·숫자 덩어리 한 조각에 허용하는 글자 수(splitForNarrowColumn 의 기본값) */
+export const NARROW_RUN_MAX = 16;
+/** 이 문자 뒤에서는 긴 영문·숫자 덩어리를 먼저 끊는다(문자는 앞 조각의 끝에 남는다) */
+const RUN_SEPARATOR = /[-/_+&·.,]/;
+
+/**
+ * 좁은 칸(회사소개서 제품 소개의 2단 칸)용 줄바꿈 조각. splitForLineBreak 와 같되, 한글이 없는 조각이
+ * maxRun 자를 넘으면 그 조각도 끊을 자리를 준다 — 구분 문자(`-` `/` `_` 등) 뒤에서 먼저 끊고, 그래도 maxRun 자를
+ * 넘는 토막은 maxRun 자씩 자른다. maxRun 자 이하의 덩어리(`1kg`, `2,100g`, 보통의 영어 낱말)는 그대로다.
+ *
+ * 전역 콜백(registerPdfFonts)에는 쓰지 않는다. 넓은 칸의 표에서 긴 영문·숫자(인증번호 등)가 중간에 끊기지 않게
+ * 하려는 것이고, 반폭 칸에서만 띄어쓰기 없는 긴 영문 이름이 옆 칸의 글자를 덮기 때문이다.
+ * 기본값 16자: 굵은 11.5pt 에서 가장 넓은 글자(W)만 이어져도 한 토막이 반폭 칸(238.5pt)보다 좁다.
+ */
+export function splitForNarrowColumn(word: string, maxRun: number = NARROW_RUN_MAX): string[] {
+  return splitForLineBreak(word).flatMap((part) => {
+    const chars = [...part];
+    if (chars.length <= maxRun || CJK.test(part)) return [part];
+    const pieces: string[] = [];
+    let piece: string[] = [];
+    const flush = () => {
+      for (let i = 0; i < piece.length; i += maxRun) pieces.push(piece.slice(i, i + maxRun).join(""));
+      piece = [];
+    };
+    for (const char of chars) {
+      piece.push(char);
+      if (RUN_SEPARATOR.test(char)) flush();
+    }
+    flush();
+    return pieces;
+  });
+}
+
+/** `hyphen: null` 은 "이 조각 뒤에서 줄을 바꿔도 되고, 바꿔도 `-`를 찍지 않는다"는 뜻이다. */
+const noHyphen = (parts: string[]) => parts.map((part) => ({ string: part, hyphen: null }));
+
+/** `<Text hyphenationCallback={narrowColumnHyphenation}>` — 그 글에만 splitForNarrowColumn 을 쓴다(전역 콜백보다 앞선다) */
+export const narrowColumnHyphenation = (word: string) => noHyphen(splitForNarrowColumn(word));
+
 let registered = false;
 
 /** 여러 번 불러도 한 번만 등록한다. PDF 문서 컴포넌트를 렌더하기 전에 부른다. */
@@ -77,7 +116,6 @@ export function registerPdfFonts(): void {
       { src: path.join(FONT_DIR, "Pretendard-Bold.otf"), fontWeight: 700 },
     ],
   });
-  // `hyphen: null` 은 "이 조각 뒤에서 줄을 바꿔도 되고, 바꿔도 `-`를 찍지 않는다"는 뜻이다.
-  Font.registerHyphenationCallback((word) => splitForLineBreak(word).map((part) => ({ string: part, hyphen: null })));
+  Font.registerHyphenationCallback((word) => noHyphen(splitForLineBreak(word)));
   registered = true;
 }

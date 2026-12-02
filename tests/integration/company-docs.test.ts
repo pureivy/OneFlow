@@ -315,6 +315,9 @@ describe("회사 자료 가져오기", () => {
       ["완/반제 디저트류", 21],
     ]);
     expect(data.productGroups.map((g) => g.category)).toEqual([...new Set(DOC_PRODUCTS.map((p) => p.category))]);
+    // 배치: 맛 설명이 하나도 없는 여러 건짜리 묶음(완/반제 디저트류)만 2단이다. 1건짜리 묶음은 문구가 없어도 1단이다
+    expect(data.productGroups.map((g) => g.layout)).toEqual(["list", "list", "list", "list", "list", "list", "compact"]);
+    expect(data.productGroups[5].products.every((p) => p.text === null)).toBe(true);
     expect(data.partners).toHaveLength(0);
     expect(data.organization).toHaveLength(0);
     expect(data.logo).toBeNull();

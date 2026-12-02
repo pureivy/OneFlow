@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BROCHURE_OTHER_CATEGORY, groupByBrochureCategory } from "@/modules/company/brochure-groups";
+import { BROCHURE_OTHER_CATEGORY, brochureGroupLayout, groupByBrochureCategory } from "@/modules/company/brochure-groups";
 
 /** 회사소개서 "제품 소개"의 분류별 묶기(순수 함수). 받은 순서 = 품목 코드 순이라고 본다. */
 const row = (code: string, category: string | null) => ({ code, category });
@@ -68,5 +68,44 @@ describe("groupByBrochureCategory", () => {
     const groups = groupByBrochureCategory(rows);
     expect(rows).toEqual(copy);
     expect(groups[0].items[0]).toBe(rows[0]);
+  });
+});
+
+/** 묶음의 배치: 모든 제품에 사진·소개 문구가 없는 묶음만 2단(compact) */
+describe("brochureGroupLayout", () => {
+  const plain = { text: null, photo: null };
+  const photo = { storageKey: "item/a.png" };
+
+  it("모든 제품에 사진도 소개 문구도 없으면 2단이다(짝수·홀수 건수 모두)", () => {
+    expect(brochureGroupLayout([plain, plain])).toBe("compact");
+    expect(brochureGroupLayout([plain, plain, plain])).toBe("compact");
+    expect(brochureGroupLayout(Array.from({ length: 17 }, () => plain))).toBe("compact");
+  });
+
+  it("빈 글자·공백뿐인 소개 문구는 없는 것으로 본다", () => {
+    expect(brochureGroupLayout([{ text: "", photo: null }, { text: "   ", photo: null }, { text: "\n\t ", photo: null }])).toBe("compact");
+  });
+
+  it("한 건에라도 소개 문구가 있으면 묶음 전체가 1단이다(어느 자리에 있어도)", () => {
+    expect(brochureGroupLayout([{ text: "문구", photo: null }, plain, plain])).toBe("list");
+    expect(brochureGroupLayout([plain, plain, { text: " 문구 ", photo: null }])).toBe("list");
+  });
+
+  it("한 건에라도 사진이 있으면 묶음 전체가 1단이다(문구가 없어도)", () => {
+    expect(brochureGroupLayout([plain, { text: null, photo }, plain])).toBe("list");
+    expect(brochureGroupLayout([{ text: "문구", photo }, plain])).toBe("list");
+  });
+
+  it("1건짜리 묶음과 빈 묶음은 사진·문구가 없어도 1단이다(반폭 칸 하나만 찍지 않는다)", () => {
+    expect(brochureGroupLayout([plain])).toBe("list");
+    expect(brochureGroupLayout([{ text: "문구", photo }])).toBe("list");
+    expect(brochureGroupLayout([])).toBe("list");
+  });
+
+  it("받은 배열을 바꾸지 않는다", () => {
+    const rows = [{ text: " ", photo: null }, { text: null, photo: null }];
+    const copy = structuredClone(rows);
+    brochureGroupLayout(rows);
+    expect(rows).toEqual(copy);
   });
 });

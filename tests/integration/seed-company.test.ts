@@ -64,6 +64,7 @@ describe("기본 시드: 회사정보", () => {
       ["[샘플] 냉동식품", ["[샘플] 제품 1"]],
       ["[샘플] 냉장식품", ["[샘플] 제품 2"]],
     ]);
+    expect(data.productGroups.map((g) => g.layout)).toEqual(["list", "list"]);
     expect(data.partners).toEqual([
       { region: "국내", names: ["[샘플] 거래처 A"] },
       { region: "해외", names: ["[샘플] 해외 거래처 B"] },

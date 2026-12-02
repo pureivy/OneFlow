@@ -1,6 +1,6 @@
 import { Document, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import type { BrochureData, BrochureImageRef, BrochureImages, BrochureProduct } from "@/modules/company/brochure";
-import { PDF_FONT_FAMILY, registerPdfFonts } from "./fonts";
+import { PDF_FONT_FAMILY, narrowColumnHyphenation, registerPdfFonts } from "./fonts";
 
 /**
  * 회사소개서 PDF. 데이터(BrochureData)와 그림 바이트를 인자로 받아 그리기만 한다.
@@ -10,6 +10,9 @@ import { PDF_FONT_FAMILY, registerPdfFonts } from "./fonts";
  * - 표의 한 줄, 제품 한 건은 쪽 경계에서 쪼개지지 않는다(wrap={false}). 긴 본문 문단은 쪽을 넘어 이어진다.
  * - 표(DataTable)가 쪽을 넘으면 머리글 줄이 이어지는 쪽의 맨 위에 다시 찍힌다(머리글 줄의 fixed).
  * - 제품 소개는 분류별 묶음마다 소제목을 찍는다(분류가 하나도 없으면 소제목 없이 한 묶음).
+ *   묶음의 배치는 받은 값(group.layout)대로다: list = 한 줄에 한 건, compact = 한 줄에 두 건(가로 먼저 1 2 / 3 4 …).
+ *   어느 묶음이 compact 인지는 여기서 정하지 않는다(modules/company/brochure-groups.ts 의 brochureGroupLayout).
+ * - 연혁의 마지막 두 줄은 한 덩어리다(마지막 한 줄만 다음 쪽 맨 위로 넘어가지 않는다).
  * - 쪽 아래에는 쪽 번호만 찍는다.
  */
 const INK = "#111827";
@@ -25,6 +28,12 @@ const cellText = { fontSize: 9.5, lineHeight: 1.45 } as const;
 
 /** 분류 소제목과 그 아래 첫 제품의 위 선 사이의 틈 */
 const GROUP_TITLE_GAP = 4;
+/** 본문 칸의 폭(A4 595.28 − 좌우 여백 100) */
+const CONTENT_WIDTH = 495;
+/** 2단(compact) 묶음: 두 칸 사이의 간격과 한 칸의 폭. flex·gap 에 기대지 않고 pt 로 적는다(홀수 건수의 마지막 줄은 칸 하나만 그린다) */
+const COMPACT_GAP = 18;
+const COMPACT_WIDTH = (CONTENT_WIDTH - COMPACT_GAP) / 2;
+const COMPACT_PADDING = 7;
 
 const styles = StyleSheet.create({
   page: { fontFamily: PDF_FONT_FAMILY, fontSize: FONT_SIZE, color: INK, paddingTop: 48, paddingBottom: 60, paddingHorizontal: 50 },
@@ -59,6 +68,10 @@ const styles = StyleSheet.create({
   productName: { fontSize: 11.5, fontWeight: 700 },
   productText: { ...body, marginTop: 4 },
   productFirst: { borderTopWidth: 1, borderTopColor: LINE },
+  // 줄(compactRow)의 기본 정렬이 stretch 라 두 칸의 높이가 같다 — 한 칸의 이름이 두 줄이 되어도 두 칸의 아래 선이 같은 높이에 찍힌다
+  compactRow: { flexDirection: "row" },
+  compactCell: { width: COMPACT_WIDTH, paddingVertical: COMPACT_PADDING, borderBottomWidth: 1, borderBottomColor: LINE },
+  compactCellRight: { marginLeft: COMPACT_GAP },
   productGroup: { marginTop: 12 },
   groupTitle: { fontSize: 11, lineHeight: 1.3, fontWeight: 700, backgroundColor: SOFT, paddingVertical: 4, paddingHorizontal: 7, marginBottom: GROUP_TITLE_GAP },
   partnerGroup: { flexDirection: "row", paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: LINE },
@@ -112,9 +125,6 @@ function col<T>(label: string, weight: number, value: (row: T) => string | null,
 /** 구역 제목 아래에 이만큼(pt)의 자리가 없으면 제목을 다음 쪽으로 넘긴다. */
 const TITLE_KEEP = 72;
 const TITLE_HEIGHT = 26;
-/** 본문 칸의 폭(A4 595.28 − 좌우 여백 100) */
-const CONTENT_WIDTH = 495;
-
 /**
  * 글이 폭 width(pt) 안에서 몇 줄이 될지의 어림. 구역 제목의 자리 확보(keep)에만 쓴다 — 내용의 위치를 정하는 데 쓰지 않는다.
  * 한글 등 전각 글자는 글자 크기만큼, 그 밖의 글자는 0.7배로 세고 한 줄을 더한다(낱말·문장부호가 줄 끝에서 넘어가는 몫).
@@ -143,13 +153,34 @@ function tableKeep<T>(columns: Column<T>[], rows: T[]): number {
 }
 
 /** 제품 한 건의 높이 어림. "제품 소개" 구역 제목의 자리 확보에만 쓴다(estimateLines 의 한계 그대로 — 보통 크게, 폭 넓은 영문이 이어지면 모자라게 잡힌다). */
-function estimateProductHeight(product: BrochureProduct, hasPhoto: boolean): number {
-  const width = CONTENT_WIDTH - (hasPhoto ? 132 : 0);
+function estimateProductHeight(product: BrochureProduct, hasPhoto: boolean, columnWidth = CONTENT_WIDTH, padding = 9): number {
+  const width = columnWidth - (hasPhoto ? 132 : 0);
   const text =
     estimateLines(product.name, 11.5, width) * 11.5 * 1.4 +
     (hasText(product.spec) ? estimateLines(product.spec, 9, width) * 9 * 1.45 + 2 : 0) +
     (hasText(product.text) ? estimateLines(product.text, body.fontSize, width) * body.fontSize * body.lineHeight + 4 : 0);
-  return Math.ceil(Math.max(text, hasPhoto ? 90 : 0) + 19);
+  return Math.ceil(Math.max(text, hasPhoto ? 90 : 0) + padding * 2 + 1);
+}
+
+/** 연혁 한 줄의 높이 어림(연혁 제목의 자리 확보에만 쓴다) */
+function estimateHistoryRowHeight(row: BrochureData["history"][number]): number {
+  const period = estimateLines(row.period, cellText.fontSize, CONTENT_WIDTH * 0.2 - 6) * cellText.fontSize * cellText.lineHeight;
+  const bodyWidth = CONTENT_WIDTH * 0.8;
+  const text =
+    estimateLines(row.title, cellText.fontSize, bodyWidth) * cellText.fontSize * cellText.lineHeight +
+    (hasText(row.description) ? estimateLines(row.description, 9, bodyWidth) * 9 * 1.45 + 2 : 0);
+  return Math.max(period, text, cellText.fontSize * cellText.lineHeight) + 11;
+}
+
+/** 연혁의 마지막 두 줄을 한 덩어리로 묶는 상한(두 줄의 어림 높이, pt)과 연혁 제목 자리 확보의 상한 */
+const HISTORY_TAIL_MAX = 300;
+const KEEP_MAX = 360;
+
+/** 두 개씩 묶는다(홀수면 마지막 묶음은 하나) */
+function pairs<T>(items: T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += 2) out.push(items.slice(i, i + 2));
+  return out;
 }
 
 function Section({ title, keep = TITLE_KEEP, children }: { title: string; keep?: number; children: React.ReactNode }) {
@@ -232,17 +263,45 @@ export function CompanyProfileDocument({ data, images }: { data: BrochureData; i
     ],
     data.exports,
   );
-  // "제품 소개" 제목 아래에 첫 묶음의 머리(소제목 + 첫 제품 — 쪼개지지 않는 한 칸)가 들어갈 자리의 어림.
+  // 연혁: 마지막 두 줄을 쪼개지지 않는 한 덩어리로 묶는다(마지막 한 줄만 다음 쪽 맨 위로 넘어가지 않게).
+  // 그러면 제목 바로 아래의 첫 덩어리가 3건 이상이면 첫 줄, 2건이면 두 줄 전체가 되므로 제목의 자리 확보도 그 높이로 잡는다
+  // (기본 TITLE_KEEP 은 제목 아래 46pt 뿐이라 두 줄짜리 덩어리가 들어가지 못하고 제목만 쪽 끝에 남는다).
+  // 두 줄의 어림 높이가 HISTORY_TAIL_MAX 를 넘으면 묶지 않는다 — 설명이 아주 긴 두 줄(설명 한도 1,000자)을 묶으면
+  // 쪼개지지 않는 칸이 한 쪽(본문 약 734pt)보다 커질 수 있다. 그때는 예전처럼 한 줄씩 넘어간다.
+  const historyTailHeight = data.history.slice(-2).reduce((sum, row) => sum + estimateHistoryRowHeight(row), 0);
+  const bindHistoryTail = data.history.length >= 2 && historyTailHeight <= HISTORY_TAIL_MAX;
+  const historyHead = bindHistoryTail ? data.history.slice(0, -2) : data.history;
+  const historyTail = bindHistoryTail ? data.history.slice(-2) : [];
+  const historyFirstChunk = historyHead.length > 0 ? [historyHead[0]] : historyTail;
+  // + 1: 표의 위 선, + 3: 여유. 제목 칸(쪼개지지 않는다)이 쪽보다 커지지 않게 상한을 둔다
+  const historyKeep = Math.max(
+    TITLE_KEEP,
+    Math.min(KEEP_MAX, Math.ceil(TITLE_HEIGHT + 1 + historyFirstChunk.reduce((sum, row) => sum + estimateHistoryRowHeight(row), 0)) + 3),
+  );
+  const renderHistoryRow = (row: BrochureData["history"][number], key: number) => (
+    <View key={key} style={styles.historyRow} wrap={false}>
+      <Text style={styles.historyPeriod}>{row.period}</Text>
+      <View style={styles.historyBody}>
+        <Text style={styles.historyTitle}>{row.title}</Text>
+        {hasText(row.description) ? <Text style={styles.sub}>{row.description}</Text> : null}
+      </View>
+    </View>
+  );
+
+  // "제품 소개" 제목 아래에 첫 묶음의 머리(소제목 + 첫 줄 — 쪼개지지 않는 한 칸)가 들어갈 자리의 어림.
+  // 첫 줄은 1단 묶음이면 첫 제품, 2단 묶음이면 첫 두 건(반폭 칸 둘 중 높은 쪽)이다.
   // 소제목이 없으면(분류가 하나도 없으면) 구역 제목의 기본 자리 확보만 쓴다.
   const firstGroup = data.productGroups[0];
+  const firstLineHeight = !firstGroup
+    ? 0
+    : firstGroup.layout === "compact"
+      ? Math.max(0, ...firstGroup.products.slice(0, 2).map((product) => estimateProductHeight(product, false, COMPACT_WIDTH, COMPACT_PADDING))) + 1
+      : firstGroup.products.length > 0
+        ? estimateProductHeight(firstGroup.products[0], imageSource(firstGroup.products[0].photo, images) !== null)
+        : 0;
   const productKeep =
     firstGroup && firstGroup.category !== null && firstGroup.products.length > 0
-      ? TITLE_HEIGHT +
-        estimateLines(firstGroup.category, 11, CONTENT_WIDTH - 14) * 11 * 1.3 +
-        8 +
-        GROUP_TITLE_GAP +
-        estimateProductHeight(firstGroup.products[0], imageSource(firstGroup.products[0].photo, images) !== null) +
-        4
+      ? TITLE_HEIGHT + estimateLines(firstGroup.category, 11, CONTENT_WIDTH - 14) * 11 * 1.3 + 8 + GROUP_TITLE_GAP + firstLineHeight + 4
       : TITLE_KEEP;
 
   return (
@@ -294,17 +353,10 @@ export function CompanyProfileDocument({ data, images }: { data: BrochureData; i
         ) : null}
 
         {data.history.length > 0 ? (
-          <Section title="연혁">
+          <Section title="연혁" keep={historyKeep}>
             <View style={styles.table}>
-              {data.history.map((row, index) => (
-                <View key={index} style={styles.historyRow} wrap={false}>
-                  <Text style={styles.historyPeriod}>{row.period}</Text>
-                  <View style={styles.historyBody}>
-                    <Text style={styles.historyTitle}>{row.title}</Text>
-                    {hasText(row.description) ? <Text style={styles.sub}>{row.description}</Text> : null}
-                  </View>
-                </View>
-              ))}
+              {historyHead.map(renderHistoryRow)}
+              {historyTail.length > 0 ? <View wrap={false}>{historyTail.map((row, index) => renderHistoryRow(row, historyHead.length + index))}</View> : null}
             </View>
           </Section>
         ) : null}
@@ -350,20 +402,42 @@ export function CompanyProfileDocument({ data, images }: { data: BrochureData; i
                   </View>
                 );
               };
+              // 2단: 한 줄에 두 건(가로 먼저). 이름·규격만 찍는다 — 2단 묶음에는 사진·소개 문구가 없다(brochureGroupLayout).
+              // 홀수 건수의 마지막 줄은 칸 하나만 그린다(빈 칸에 선·바탕이 없다).
+              // 반폭 칸의 글에만 narrowColumnHyphenation 을 준다: 띄어쓰기 없는 긴 영문·숫자 이름은 전역 줄바꿈 규칙으로는
+              // 쪼개지지 않아 옆 칸의 글자를 덮었다(1단에서는 전폭에 한 줄로 들어가던 이름이다).
+              const renderCompactRow = (row: BrochureProduct[], index: number) => (
+                <View key={index} style={styles.compactRow} wrap={false}>
+                  {row.map((product, column) => (
+                    <View key={column} style={[styles.compactCell, ...(index === 0 ? [styles.productFirst] : []), ...(column === 1 ? [styles.compactCellRight] : [])]}>
+                      <Text style={styles.productName} hyphenationCallback={narrowColumnHyphenation}>
+                        {product.name}
+                      </Text>
+                      {hasText(product.spec) ? (
+                        <Text style={styles.sub} hyphenationCallback={narrowColumnHyphenation}>
+                          {product.spec}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ))}
+                </View>
+              );
+              // 묶음의 줄들: 1단은 제품 한 건이 한 줄, 2단은 두 건이 한 줄
+              const lines = group.layout === "compact" ? pairs(group.products).map(renderCompactRow) : group.products.map(renderProduct);
               return (
                 <View key={groupIndex} style={groupIndex > 0 ? styles.productGroup : undefined}>
                   {/*
-                    분류 소제목(분류가 하나도 없으면 null — 소제목이 없다). 소제목과 첫 제품을 쪼개지지 않는 한 칸에
-                    자연 높이로 넣는다: 소제목만 쪽 끝에 홀로 남지 않고, 소제목이 두 줄이 되어도 첫 제품과 겹치지 않는다
+                    분류 소제목(분류가 하나도 없으면 null — 소제목이 없다). 소제목과 첫 줄을 쪼개지지 않는 한 칸에
+                    자연 높이로 넣는다: 소제목만 쪽 끝에 홀로 남지 않고, 소제목이 두 줄이 되어도 첫 줄과 겹치지 않는다
                     (고정 높이 칸 + 음수 여백으로 했을 때는 두 줄짜리 소제목이 첫 제품을 덮었다).
                   */}
-                  {group.category !== null && group.products.length > 0 ? (
+                  {group.category !== null && lines.length > 0 ? (
                     <View wrap={false}>
                       <Text style={styles.groupTitle}>{group.category}</Text>
-                      {renderProduct(group.products[0], 0)}
+                      {lines[0]}
                     </View>
                   ) : null}
-                  {group.products.map((product, index) => (group.category !== null && index === 0 ? null : renderProduct(product, index)))}
+                  {group.category !== null ? lines.slice(1) : lines}
                 </View>
               );
             })}
