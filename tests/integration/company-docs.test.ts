@@ -1,0 +1,350 @@
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { and, eq, like } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  appUser,
+  attachment,
+  auditLog,
+  certification,
+  companyHistory,
+  companyProfile,
+  exhibition,
+  exportRecord,
+  intellectualProperty,
+  item,
+  itemBarcode,
+  partner,
+} from "@/db/schema";
+import { SEED_ITEMS } from "@/db/seed/base";
+import {
+  DOC_CERTIFICATIONS,
+  DOC_COMPANY_PROFILE,
+  DOC_EXPORT_RECORDS,
+  DOC_HISTORY,
+  DOC_INTELLECTUAL_PROPERTIES,
+  importCompanyDocs,
+} from "@/db/seed/company-docs";
+import { seedDemoCompany } from "@/db/seed/demo-company";
+import { dec } from "@/lib/decimal";
+import { deleteAttachments, getAttachment, removeFiles } from "@/lib/storage";
+import { formatExportAmount, getBrochureData, getBrochureIncludeOrg, loadBrochureImages } from "@/modules/company/brochure";
+import { CERTIFICATE_KIND, LOGO_OWNER } from "@/modules/company/queries";
+import { setBrochureIncludeOrg } from "@/modules/company/service";
+import { renderCompanyProfilePdf } from "@/pdf/CompanyProfile";
+import { resetAndSeed, testDb } from "../helpers/db";
+import { pdfText, squash } from "./pdf-text";
+
+/**
+ * 회사가 준 자료의 가져오기(src/db/seed/company-docs.ts, `pnpm db:import:company-docs`). 기본 시드 + 시연 시드의 [샘플] 로고·제품 사진 위에 넣는다.
+ * 자료 폴더(Downloads)에 기대지 않는다: 사본은 임시 폴더에 PDF 머리만 있는 가짜를 만들어 쓴다.
+ */
+describe("회사 자료 가져오기", () => {
+  const NOW = new Date("2026-12-02T09:00:00+09:00");
+  let dir: string;
+  const prevStorage = process.env.STORAGE_DIR;
+  const haccp = DOC_CERTIFICATIONS.find((c) => c.personalInfo !== undefined)!;
+  const withoutPersonal = DOC_CERTIFICATIONS.filter((c) => c.personalInfo === undefined);
+  /** 임시 폴더에 사본을 둔 인증: 개인정보가 있는 HACCP 1건 + 없는 것 2건(나머지 3건은 "찾지 못한 사본"으로 보고돼야 한다) */
+  const withFile = [haccp, ...withoutPersonal.slice(0, 2)];
+  /** 가짜 사본의 내용: 원본과 가린 사본을 바이트로 가른다 */
+  const ORIGINAL_BYTES = "%PDF-1.4\n% test\n";
+  const MASKED_BYTES = "%PDF-1.4\n% masked\n";
+  const maskedPath = () => path.join(dir, "docs", haccp.maskedFile!);
+  const haccpFiles = async () => {
+    const db = testDb();
+    const [row] = await db.select().from(certification).where(eq(certification.certNo, haccp.certNo));
+    return db.select().from(attachment).where(and(eq(attachment.ownerTable, "certification"), eq(attachment.ownerId, row.id)));
+  };
+
+  async function storedFiles(): Promise<string[]> {
+    const root = process.env.STORAGE_DIR!;
+    const folders = await readdir(root).catch(() => []);
+    const all: string[] = [];
+    for (const folder of folders) for (const name of await readdir(path.join(root, folder))) all.push(`${folder}/${name}`);
+    return all.sort();
+  }
+
+  async function brochureText(canViewAmount: boolean): Promise<string> {
+    const data = await getBrochureData({ asOf: "2026-12-02", canViewAmount }, testDb());
+    return pdfText(await renderCompanyProfilePdf(data, await loadBrochureImages(data)));
+  }
+
+  beforeAll(async () => {
+    await resetAndSeed();
+    dir = await mkdtemp(path.join(os.tmpdir(), "oneflow-docs-"));
+    process.env.STORAGE_DIR = path.join(dir, "storage");
+    await seedDemoCompany(testDb());
+    for (const doc of withFile) {
+      const file = path.join(dir, "docs", doc.file);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, ORIGINAL_BYTES);
+    }
+    // 가린 HACCP 사본은 아직 두지 않는다(없을 때의 동작을 먼저 본다)
+  });
+  afterAll(async () => {
+    if (prevStorage === undefined) delete process.env.STORAGE_DIR;
+    else process.env.STORAGE_DIR = prevStorage;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("개인정보가 찍힌 사본은 HACCP 하나이고, 인증번호·표식은 서로 겹치지 않는다", () => {
+    expect(DOC_CERTIFICATIONS.filter((c) => c.personalInfo !== undefined).map((c) => c.certNo)).toEqual(["제 2020-4-0015 호"]);
+    expect(new Set(DOC_CERTIFICATIONS.map((c) => c.certNo)).size).toBe(DOC_CERTIFICATIONS.length);
+    const markers = DOC_EXPORT_RECORDS.map((r) => r.note.slice(0, r.note.indexOf("]") + 1));
+    expect(markers.every((m) => m.startsWith("[자료 "))).toBe(true);
+    expect(new Set(markers).size).toBe(markers.length);
+    // 어느 표식도 다른 표식의 앞부분이 아니다(like '표식%' 로 찾는다)
+    expect(markers.some((m) => markers.some((other) => other !== m && other.startsWith(m)))).toBe(false);
+    // 비고는 500자 안, 2026년 줄은 7월 22일까지의 실적임을 밝힌다
+    expect(DOC_EXPORT_RECORDS.every((r) => r.note.length <= 500)).toBe(true);
+    expect(DOC_EXPORT_RECORDS.filter((r) => r.year === 2026).every((r) => r.note.includes("7월 22일까지"))).toBe(true);
+    // 0 실적 줄은 없다
+    expect(DOC_EXPORT_RECORDS.every((r) => dec(r.amount).gt(0))).toBe(true);
+    // 구매확인서라고 적는 것은 별지로 확인되는 2022·2024년뿐이다
+    expect(DOC_EXPORT_RECORDS.filter((r) => r.note.includes("간접수출(구매확인서)")).map((r) => r.year)).toEqual([2022, 2024]);
+    // 인증 비고마다 issuedOn 의 기준(증서 날짜)이 적혀 있다
+    expect(DOC_CERTIFICATIONS.every((c) => c.note?.includes(`증서 날짜 ${c.issuedOn}`))).toBe(true);
+    // 가린 사본은 개인정보가 찍힌 인증에만 있고 원본과 다른 파일이다
+    expect(DOC_CERTIFICATIONS.filter((c) => c.maskedFile !== undefined)).toEqual([haccp]);
+    expect(haccp.maskedFile).not.toBe(haccp.file);
+    expect(haccp.maskedFile).toContain("생년월일가림");
+    // 2016 연혁: 제목만 문서의 낱말("시작")이고, 문서를 줄여 쓴 설명은 두지 않는다
+    expect(DOC_HISTORY.find((h) => h.period === "2016")).toMatchObject({ title: "(주)알앤알코리아 시작", description: null });
+  });
+
+  it("수출 금액 표기: 외화 줄은 문서의 원화 금액을 괄호로 함께, 원화가 없으면 외화만, 원화 줄은 한 번만", () => {
+    expect(formatExportAmount("1315.87", "USD", "1748000.00")).toBe("USD 1,315.87 (KRW 1,748,000)");
+    expect(formatExportAmount("165.00", "USD", null)).toBe("USD 165");
+    expect(formatExportAmount("524340.00", "KRW", "524340.00")).toBe("KRW 524,340");
+    expect(formatExportAmount(null, "USD", "1.00")).toBeNull();
+  });
+
+  it("자료의 값이 들어가고 [샘플] 은 소개서에서 빠진다. 개인정보가 찍힌 사본은 올리지 않는다", async () => {
+    const db = testDb();
+    expect(await getAttachment(LOGO_OWNER, db)).not.toBeNull();
+    const r = await importCompanyDocs(db, { now: NOW, dir: path.join(dir, "docs") });
+    expect(r).toMatchObject({
+      profile: "filled",
+      history: DOC_HISTORY.length,
+      certifications: DOC_CERTIFICATIONS.length,
+      intellectualProperties: DOC_INTELLECTUAL_PROPERTIES.length,
+      exportRecords: DOC_EXPORT_RECORDS.length,
+      certificateFiles: 2,
+      sampleLogoRemoved: true,
+      organization: "off",
+    });
+    expect(r.missingFiles).toHaveLength(DOC_CERTIFICATIONS.length - withFile.length);
+    // 가린 사본이 폴더에 없다: 원본으로 넘어가지 않고 사본 없이 둔다
+    expect(r.maskedFiles).toHaveLength(0);
+    expect(r.skippedPersonalFiles).toHaveLength(1);
+    expect(r.skippedPersonalFiles[0]).toContain("HACCP");
+    expect(r.skippedPersonalFiles[0]).toContain("생년월일");
+    // 기본 시드의 [샘플]: 연혁 2 + 인증 2 + 특허·상표 2 + 전시회 2 + 품목 2 + 거래처 2
+    expect(r.samplesHidden).toBe(12);
+
+    const [profile] = await db.select().from(companyProfile);
+    expect(profile).toMatchObject({
+      nameEn: "Agricultural RNRKOREA Co., Ltd",
+      bizRegNo: "657-86-01100",
+      ceoName: "최지훈",
+      foundedOn: null,
+      email: null,
+      businessType: null,
+      phone: "054-432-8808",
+      fax: "054-432-8809",
+      address: "경상북도 김천시 어모면 산업단지6로 92",
+    });
+
+    const haccpRow = (await db.select().from(certification).where(eq(certification.certNo, haccp.certNo)))[0];
+    expect(haccpRow).toMatchObject({ issuedOn: "2026-01-30", expiresOn: "2029-02-11", showInBrochure: true });
+    const files = await db.select().from(attachment).where(eq(attachment.ownerTable, "certification"));
+    expect(files).toHaveLength(2);
+    expect(files.every((f) => f.mimeType === "application/pdf")).toBe(true);
+    expect(files.some((f) => f.ownerId === haccpRow.id)).toBe(false);
+    // [샘플] 로고는 행과 파일이 모두 지워지고, 제품 사진(품목 첨부)은 그대로 남는다
+    expect(await getAttachment(LOGO_OWNER, db)).toBeNull();
+    expect((await storedFiles()).map((f) => f.split("/")[0])).toEqual(["certification", "certification", "item"]);
+
+    const ips = await db.select().from(intellectualProperty).where(eq(intellectualProperty.status, "registered"));
+    expect(ips.filter((i) => i.registrationNo !== null).every((i) => i.expiresOn === null)).toBe(true);
+
+    // 수출 실적: 2025년 달러 합 = 간접 8,140.04 + (14,019.35 + 5,088.32 + 13,015.55) + 직접 33,252.
+    // 증명서의 "총계 USD 32,123.21"은 세 줄의 합(32,123.22)과 0.01 다르다 — 줄마다 적힌 값을 그대로 넣었다.
+    const exports = await db.select().from(exportRecord);
+    const sum = (rows: typeof exports, pick: (e: (typeof exports)[number]) => string | null) =>
+      rows.reduce((total, e) => total.plus(pick(e) ?? "0"), dec(0)).toFixed(2);
+    const y2025 = exports.filter((e) => e.year === 2025);
+    expect(sum(y2025, (e) => e.amount)).toBe("73515.26");
+    expect(sum(y2025, (e) => e.amountKrw)).toBe("105721600.00");
+    expect(exports.find((e) => e.year === 2022)).toMatchObject({ currency: "KRW", amount: "524340.00", amountKrw: "524340.00", month: null });
+    expect(exports.find((e) => e.year === 2024 && e.month === 8)).toMatchObject({ currency: "USD", amount: "165.00", amountKrw: null });
+    expect(exports.find((e) => e.year === 2024 && e.month === 9)).toMatchObject({ productDesc: "알앤알 커피콩빵 (소) 90g *30", amount: "1315.87", amountKrw: "1748000.00" });
+    // 2026년 6월: 란 두 줄의 합이 증명서의 $5,354 · 8,200,000원이고, 포장용 랩 줄은 소개서에 나가지 않는다
+    const y2026 = exports.filter((e) => e.year === 2026);
+    expect(y2026.every((e) => e.month === 6 && e.country === "GUAM")).toBe(true);
+    expect(sum(y2026, (e) => e.amount)).toBe("5354.00");
+    expect(sum(y2026, (e) => e.amountKrw)).toBe("8200000.00");
+    expect(y2026.filter((e) => !e.showInBrochure).map((e) => e.productDesc)).toEqual(["STRETCH WRAP 8EA"]);
+    expect(exports.some((e) => e.year === 2023)).toBe(false);
+
+    // [샘플] 품목·거래처: 노출만 꺼지고 나머지 값과 바코드는 그대로다
+    const items = await db.select().from(item);
+    expect(items.filter((i) => i.showInBrochure)).toHaveLength(0);
+    for (const seed of SEED_ITEMS) {
+      const row = items.find((i) => i.code === seed.code)!;
+      expect(row).toMatchObject({ name: seed.name, category: seed.category, safetyStock: seed.safetyStock, brochureText: seed.brochureText, isActive: true });
+      const barcodes = await db.select({ barcode: itemBarcode.barcode }).from(itemBarcode).where(eq(itemBarcode.itemId, row.id));
+      expect(barcodes.map((b) => b.barcode)).toEqual([seed.barcode]);
+    }
+    const partners = await db.select().from(partner);
+    expect(partners.filter((p) => p.showInBrochure)).toHaveLength(0);
+    expect(partners.find((p) => p.code === "C002")).toMatchObject({ name: "[샘플] 해외 거래처 B", region: "overseas", currency: "USD", isCustomer: true, isActive: true });
+    expect(await getBrochureIncludeOrg(db)).toBe(false);
+
+    // 소개서 데이터: [샘플] 이 한 줄도 없다
+    const data = await getBrochureData({ asOf: "2026-12-02", canViewAmount: true }, db);
+    const names = [...data.history.map((h) => h.title), ...data.certifications.map((c) => c.name), ...data.intellectualProperties.map((i) => i.title)];
+    expect(names.length).toBe(DOC_HISTORY.length + DOC_CERTIFICATIONS.length + DOC_INTELLECTUAL_PROPERTIES.length);
+    expect(data.exports).toHaveLength(DOC_EXPORT_RECORDS.length - 1);
+    // 인증의 기간 칸 = 증서 날짜 ~ 만료일(소개서는 이 칸을 "취득일 ~ 만료일"이라 부른다)
+    const period = (certNo: string) => data.certifications.find((c) => c.certNo === certNo)?.period;
+    expect(period("제 2020-4-0015 호")).toBe("2026. 01. 30 ~ 2029. 02. 11");
+    expect(period("제 20250422030032 호")).toBe("2025. 04. 22 ~ 2028. 04. 15");
+    expect(period("제 2022111133 호")).toBe("2025. 04. 29 ~ 2028. 04. 15");
+    // 수출 금액: 원화가 문서에 있는 외화 줄은 둘 다, 2024-08 직접수출(원화 칸 없는 서식)은 달러만, 2022 구매확인서는 원화만
+    const amounts = data.exports.map((e) => `${e.period} ${e.amount}`);
+    expect(amounts).toContain("2024년 9월 USD 1,315.87 (KRW 1,748,000)");
+    expect(amounts).toContain("2025년 12월 USD 33,252 (KRW 49,046,000)");
+    expect(amounts).toContain("2024년 8월 USD 165");
+    expect(amounts).toContain("2022년 KRW 524,340");
+    expect(data.exhibitions).toHaveLength(0);
+    expect(data.products).toHaveLength(0);
+    expect(data.partners).toHaveLength(0);
+    expect(data.organization).toHaveLength(0);
+    expect(data.logo).toBeNull();
+    expect(JSON.stringify(data)).not.toContain("샘플");
+    expect(await db.select().from(exhibition)).not.toHaveLength(0);
+
+    // 감사 기록이 남는다
+    const audits = await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "certification"), eq(auditLog.action, "create")));
+    expect(audits).toHaveLength(DOC_CERTIFICATIONS.length);
+    expect(await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "item"), eq(auditLog.action, "update")))).toHaveLength(2);
+    expect(await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "partner"), eq(auditLog.action, "update")))).toHaveLength(2);
+  });
+
+  it("회사소개서 PDF: 실제 사업자번호·대표자가 찍힌 문서에 [샘플] 글자가 없다(금액 권한이 있을 때와 없을 때 모두)", async () => {
+    for (const canViewAmount of [true, false]) {
+      const text = await brochureText(canViewAmount);
+      expect(text).toContain("657-86-01100");
+      expect(text).toContain("최지훈");
+      expect(text).toContain(squash(DOC_COMPANY_PROFILE.nameEn));
+      expect(text).toContain(squash("식품안전관리인증기준(HACCP) 적용업소 인증"));
+      expect(text).toContain(squash("GALBI MARINADE (10KG) 236EA"));
+      expect(text).not.toContain("STRETCH");
+      expect(text).not.toContain("샘플");
+      expect(text.includes(squash("USD 5,239 (KRW 8,024,000)"))).toBe(canViewAmount);
+      // 인증 표: 앞 날짜가 증서 날짜라 "유효기간"이라 부르지 않는다(HACCP·벤처의 유효기간 시작일은 증서 날짜와 다르고 연구소는 시작일이 없다)
+      expect(text).toContain(squash("취득일 ~ 만료일"));
+      expect(text).not.toContain("유효기간");
+      expect(text).toContain(squash("2026. 01. 30 ~ 2029. 02. 11"));
+    }
+  });
+
+  it("다시 돌려도 아무것도 늘지 않고, 화면에서 고친 값을 덮지 않는다. 파일도 쌓이지 않는다", async () => {
+    const db = testDb();
+    await db.update(companyProfile).set({ phone: "000-0000" }).where(eq(companyProfile.id, 1));
+    const count = async () => ({
+      history: (await db.select().from(companyHistory)).length,
+      cert: (await db.select().from(certification)).length,
+      ip: (await db.select().from(intellectualProperty)).length,
+      exp: (await db.select().from(exportRecord)).length,
+      attach: (await db.select().from(attachment)).length,
+      audit: (await db.select().from(auditLog)).length,
+    });
+    const before = await count();
+    const filesBefore = await storedFiles();
+    const r = await importCompanyDocs(db, { now: NOW, dir: path.join(dir, "docs") });
+    expect(r).toMatchObject({
+      profile: "kept",
+      history: 0,
+      certifications: 0,
+      intellectualProperties: 0,
+      exportRecords: 0,
+      certificateFiles: 0,
+      samplesHidden: 0,
+      sampleLogoRemoved: false,
+      organization: "kept",
+    });
+    expect(r.skippedPersonalFiles).toHaveLength(1);
+    expect(r.maskedFiles).toHaveLength(0);
+    expect(await count()).toEqual(before);
+    expect(await storedFiles()).toEqual(filesBefore);
+    expect((await db.select().from(companyProfile))[0].phone).toBe("000-0000");
+  });
+
+  it("사람이 조직 구역을 다시 켰으면 그대로 둔다. [샘플] 이 아닌 품목·거래처의 노출도 건드리지 않는다", async () => {
+    const db = testDb();
+    const [ceo] = await db.select({ id: appUser.id }).from(appUser).where(eq(appUser.role, "ceo")).limit(1);
+    await db.transaction((tx) => setBrochureIncludeOrg(tx, { actor: ceo, includeOrg: true }));
+    // 사람이 이름을 실제 값으로 바꾸고 노출을 켠 품목·거래처
+    await db.update(item).set({ name: "커피콩빵", showInBrochure: true, brochureText: null }).where(eq(item.code, "FG-001"));
+    await db.update(partner).set({ name: "실제 거래처", showInBrochure: true }).where(eq(partner.code, "C001"));
+    // 사람이 다시 켠 [샘플] 품목은 실제 자료와 섞이지 않게 또 꺼진다
+    await db.update(item).set({ showInBrochure: true }).where(eq(item.code, "FG-002"));
+    try {
+      const r = await importCompanyDocs(db, { now: NOW });
+      expect(r).toMatchObject({ organization: "kept", samplesHidden: 1, certificateFiles: 0 });
+      expect(r.skippedPersonalFiles).toHaveLength(0);
+      expect(await getBrochureIncludeOrg(db)).toBe(true);
+      expect((await db.select().from(item).where(eq(item.showInBrochure, true))).map((i) => i.code)).toEqual(["FG-001"]);
+      expect((await db.select().from(partner).where(eq(partner.showInBrochure, true))).map((p) => p.code)).toEqual(["C001"]);
+    } finally {
+      await db.transaction((tx) => setBrochureIncludeOrg(tx, { actor: ceo, includeOrg: false }));
+      await db.update(item).set({ name: "[샘플] 제품 1", showInBrochure: false, brochureText: "[샘플] 제품 1 소개 문구" }).where(eq(item.code, "FG-001"));
+      await db.update(partner).set({ name: "[샘플] 거래처 A", showInBrochure: false }).where(eq(partner.code, "C001"));
+    }
+  });
+
+  it("가린 HACCP 사본이 폴더에 있으면 원본 대신 그것을 올린다. 다시 돌려도, --include-personal 을 붙여도 바뀌지 않는다", async () => {
+    const db = testDb();
+    await writeFile(maskedPath(), MASKED_BYTES);
+    const r = await importCompanyDocs(db, { now: NOW, dir: path.join(dir, "docs") });
+    expect(r).toMatchObject({ certificateFiles: 1, certifications: 0 });
+    expect(r.maskedFiles).toEqual([haccp.maskedFile]);
+    expect(r.skippedPersonalFiles).toHaveLength(0);
+    const [file] = await haccpFiles();
+    expect(await haccpFiles()).toHaveLength(1);
+    expect(file.fileName).toBe(path.basename(haccp.maskedFile!).normalize("NFC"));
+    expect(await readFile(path.join(process.env.STORAGE_DIR!, file.storageKey), "utf8")).toBe(MASKED_BYTES);
+    const filesAfter = await storedFiles();
+    expect(filesAfter.filter((f) => f.startsWith("certification/"))).toHaveLength(3);
+
+    // 이미 사본이 있으면 그대로 둔다(원본으로 바꿔 올리지 않는다)
+    for (const includePersonal of [false, true]) {
+      const again = await importCompanyDocs(db, { now: NOW, dir: path.join(dir, "docs"), includePersonal });
+      expect(again).toMatchObject({ certificateFiles: 0 });
+      expect(again.maskedFiles).toHaveLength(0);
+      expect(again.skippedPersonalFiles).toHaveLength(0);
+    }
+    expect(await storedFiles()).toEqual(filesAfter);
+    expect((await haccpFiles())[0].storageKey).toBe(file.storageKey);
+  });
+
+  it("--include-personal: 사본이 없는 HACCP 에 원본을 올린다(가린 사본이 있어도)", async () => {
+    const db = testDb();
+    const [ceo] = await db.select({ id: appUser.id }).from(appUser).where(eq(appUser.role, "ceo")).limit(1);
+    const [row] = await db.select().from(certification).where(eq(certification.certNo, haccp.certNo));
+    await removeFiles(await db.transaction((tx) => deleteAttachments(tx, { actor: ceo, ownerTable: "certification", ownerId: row.id, kind: CERTIFICATE_KIND })));
+    expect(await haccpFiles()).toHaveLength(0);
+
+    const r = await importCompanyDocs(db, { now: NOW, dir: path.join(dir, "docs"), includePersonal: true });
+    expect(r).toMatchObject({ certificateFiles: 1 });
+    expect(r.maskedFiles).toHaveLength(0);
+    const [file] = await haccpFiles();
+    expect(file.fileName).toBe(path.basename(haccp.file).normalize("NFC"));
+    expect(await readFile(path.join(process.env.STORAGE_DIR!, file.storageKey), "utf8")).toBe(ORIGINAL_BYTES);
+    expect(await db.select().from(attachment).where(like(attachment.storageKey, "certification/%"))).toHaveLength(3);
+  });
+});

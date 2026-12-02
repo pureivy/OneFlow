@@ -107,7 +107,7 @@ const EXPECTED_TEXTS: string[] = [
   ...FULL.history.flatMap((r) => [r.title, ...(r.description ? [r.description] : [])]),
   "인증 현황",
   "인증명",
-  "유효기간",
+  "취득일 ~ 만료일",
   ...FULL.certifications.flatMap((r) => [r.name, r.category, r.certNo, r.issuer, r.period, r.scope].filter((v): v is string => !!v)),
   "특허·상표",
   ...Object.values(FULL.intellectualProperties[0]).filter((v): v is string => !!v),

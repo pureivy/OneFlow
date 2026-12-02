@@ -131,7 +131,8 @@ export function CompanyProfileDocument({ data, images }: { data: BrochureData; i
       col("분류", 12, (r) => r.category),
       col("인증번호", 16, (r) => r.certNo),
       col("인증기관", 16, (r) => r.issuer),
-      col("유효기간", 20, (r) => r.period),
+      // issued_on(화면의 "취득일") ~ expires_on 이다. 증서의 유효기간 시작일은 이 날짜와 다를 수 있어 "유효기간"이라 부르지 않고, 화면의 입력란 이름을 그대로 쓴다
+      col("취득일 ~ 만료일", 20, (r) => r.period),
       col("인증 범위", 22, (r) => r.scope),
     ],
     data.certifications,
@@ -172,7 +173,7 @@ export function CompanyProfileDocument({ data, images }: { data: BrochureData; i
       col("국가", 14, (r) => r.country),
       col("품목", 28, (r) => r.product),
       col("거래처", 22, (r) => r.partner),
-      ...(data.showExportAmount ? [col<BrochureData["exports"][number]>("금액", 22, (r) => r.amount, "right")] : []),
+      ...(data.showExportAmount ? [col<BrochureData["exports"][number]>("금액", 30, (r) => r.amount, "right")] : []),
     ],
     data.exports,
   );

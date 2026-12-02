@@ -76,6 +76,16 @@ function formatRange(from: string | null, to: string | null): string {
   return "";
 }
 
+/**
+ * 수출 실적의 금액 칸. 외화 줄에 원화 금액이 적혀 있으면 괄호로 함께 찍는다(통화가 섞인 표에서 줄끼리 견줄 수 있게).
+ * 원화 금액이 없는 줄은 외화만 찍는다 — 환산해서 만들지 않는다. 원화 줄은 한 번만 찍는다.
+ */
+export function formatExportAmount(amount: string | null, currency: string, amountKrw: string | null): string | null {
+  if (amount === null) return null;
+  const main = `${currency} ${formatAmount(amount)}`;
+  return currency !== "KRW" && amountKrw !== null ? `${main} (KRW ${formatAmount(amountKrw)})` : main;
+}
+
 function formatHistoryDate(eventDate: string | null, precision: "year" | "month" | "day"): string {
   if (!eventDate) return "";
   if (precision === "year") return eventDate.slice(0, 4);
@@ -168,7 +178,7 @@ export async function getBrochureData(options: { asOf: string; canViewAmount: bo
       country: r.country,
       product: r.itemName ?? r.productDesc,
       partner: r.partnerName,
-      amount: r.amount === null ? null : `${r.currency} ${formatAmount(r.amount)}`,
+      amount: formatExportAmount(r.amount, r.currency, r.amountKrw),
     })),
     showExportAmount: canViewAmount && shownExports.some((r) => r.amount !== null),
     products: items.map((r) => ({

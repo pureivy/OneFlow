@@ -370,7 +370,7 @@ describe("수출 실적: 금액 권한", () => {
     expect(hidden).toMatchObject({ amount: null, amountKrw: null, country: "[샘플] 수출국" });
 
     const withAmount = await getBrochureData({ asOf: TODAY, canViewAmount: true }, testDb());
-    expect(withAmount.exports).toEqual([{ period: "1999년", country: "[샘플] 수출국", product: "[샘플] 수출 품목군", partner: "[샘플] 해외 바이어", amount: "USD 12,345.60" }]);
+    expect(withAmount.exports).toEqual([{ period: "1999년", country: "[샘플] 수출국", product: "[샘플] 수출 품목군", partner: "[샘플] 해외 바이어", amount: "USD 12,345.60 (KRW 15,000,000)" }]);
     expect(withAmount.showExportAmount).toBe(true);
     const withoutAmount = await getBrochureData({ asOf: TODAY, canViewAmount: false }, testDb());
     expect(withoutAmount.exports[0].amount).toBeNull();
