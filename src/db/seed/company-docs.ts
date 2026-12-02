@@ -39,6 +39,7 @@ import {
   intellectualPropertySchema,
 } from "@/modules/company/validators";
 import { saveItem } from "@/modules/inventory/service";
+import { itemSchema } from "@/modules/inventory/validators";
 
 /**
  * (주)알앤알코리아가 준 자료(2026-12-02, 폴더 `(주)알앤알코리아_20261202`)의 내용을 회사정보에 넣는다.
@@ -46,13 +47,15 @@ import { saveItem } from "@/modules/inventory/service";
  *
  * - **자료에 적힌 값만 넣는다.** 적혀 있지 않은 칸(설립일, 이메일, 업종, 특허·상표의 만료일, 직접수출의 상대국 등)은 비워 둔다.
  *   각 값 옆 주석이 출처 파일이다. 값은 원본 PDF 와 독립 추출본(두 번 읽어 대조한 것) 양쪽에 맞춰 두었다. 고칠 때는 원본과 다시 대조한다.
- * - **넣지 않는 것(사용자 결정 대기)**: 제품 45건(자료에 품목 코드가 없다), 직원·조직(사번·부서장·계정이 없다), 거래처, 생산일지 양식의 점검 항목.
+ * - **제품 45건은 임시 코드(TMP-001 ~ TMP-045)로 품목에 넣는다**(사용자 결정. 아래 "제품" 구역). 자료에 품목 코드·단위가 없어 둘 다 임시 값이다.
+ * - **넣지 않는 것(사용자 결정 대기)**: 직원·조직(사번·부서장·계정이 없다 — [샘플] 유지), 거래처, 생산일지 양식의 점검 항목,
+ *   제품의 원재료·영양정보·가격·사진·바코드.
  * - 개인정보(대표자 생년월일, 발명자 주민등록번호·주소, 연구원 주민등록번호·학위)는 넣지 않는다.
  *   **개인정보가 찍힌 사본 PDF 의 원본은 기본으로 올리지 않는다**(`DocCertification.personalInfo`). 인증서 사본은 `company.view`(사무 전원)에게
  *   서빙되기 때문이다. 폴더에 개인정보를 가린 사본(`maskedFile`)이 있으면 그것을 올리고, 없으면 사본 없이 둔다.
  *   원본은 `includePersonal`(스크립트의 `--include-personal`)을 줄 때만 올린다.
  * - 쓰기는 모두 각 모듈의 service 를 거친다(감사 기록이 남는다). 입력은 화면과 같은 zod 스키마로 검증한다.
- * - 멱등: 인증은 인증번호, 특허·상표는 등록번호, 연혁은 제목, 수출 실적은 비고의 `[자료 …]` 표식으로 찾아 **없을 때만** 넣는다.
+ * - 멱등: 인증은 인증번호, 특허·상표는 등록번호, 연혁은 제목, 수출 실적과 제품(품목)은 비고 맨 앞의 `[자료 …]` 표식으로 찾아 **없을 때만** 넣는다.
  *   이미 있는 행은 건드리지 않는다(화면에서 고친 값을 덮지 않는다). 기본현황은 사업자등록번호가 비어 있을 때만 채운다.
  *   사본은 그 인증에 첨부가 없을 때만 올린다(다시 돌려도 파일이 쌓이지 않는다).
  * - 실제 사업자번호·대표자가 찍히는 회사소개서에 [샘플] 이 섞이지 않게 한다(돌릴 때마다 확인):
@@ -400,6 +403,133 @@ export const DOC_EXPORT_RECORDS: DocExportRecord[] = [
   },
 ];
 
+// ───────────────────────── 제품(품목) ─────────────────────────
+// 회사소개서(회사소개서_(주)알앤알코리아.pdf) 7~21쪽의 제품 45건을 **임시 코드**로 품목에 넣는다(사용자 결정: 이카운트 품목 목록을 받기 전에 먼저 넣는다).
+// 값은 독립 추출본(두 번 읽어 대조한 것)에서 옮겼고, 이름·중량·소비기한·맛 설명이 pdftotext 로 뽑은 그 쪽의 글자에 있는지와
+// 쪽별 머리줄(중량·소비기한·보관)의 다중집합이 이 상수와 같은지를 기계로 다시 대조했다(45건·10쪽 일치). 글자 좌표로 (이름 ↔ 바로 아래 머리줄) 짝을
+// 확인한 것은 41건이고, 7쪽의 4건은 머리줄이 이름 오른쪽에 있어 좌표로 짝짓지 못했다(네 건의 머리줄이 모두 같아 바뀔 여지가 없다). `page` 가 출처 쪽이다.
+//
+// 자료에 적힌 것: name(표기 그대로), spec(머리줄의 "중량 …" 그대로 — 띄어쓰기도 문서 그대로이고, "90 g / 450 g" 처럼 여러 중량도 한 품목이다),
+//   shelfLife(머리줄의 "소비기한: …" 원문), taste(구역 왼쪽의 맛 설명 표 — 7·8·11·12·14쪽에만 있다. 없으면 null. 문장을 만들지 않는다),
+//   category(그 쪽의 구역 제목. **29~45번은 추정** — 19~21쪽에는 구역 제목이 없어 18쪽 "완/반제 디저트류"에 이어지는 것으로 봤다).
+// 임시로 정한 것(자료에 없다 — note 에 적는다):
+//   - 코드 TMP-001 ~ TMP-045(소개서에 나오는 순서 = no). 사람이 화면에서 이카운트 코드로 바꾼다.
+//   - 단위 "개"(자료에 판매·재고 단위가 없다).
+//   - shelfLifeDays 는 환산값이다: "1년"·"12개월" = 365, "9개월" = 270, "6개월" = 180(원문은 note 에).
+//   - 유형은 45건 모두 완제품(finished). 다만 18쪽 구역 글이 "알앤알코리아 자체 생산 제품 외에도 유통·판매하는 다양한 디저트"라
+//     25~45번에는 사 와서 파는 상품이 섞여 있을 수 있다(어느 것인지는 자료에 없다 — 사람이 확인할 값). 반죽(7~17번)도 판매하는 제품이라 완제품이다.
+//   - 보관 조건은 45건 모두 머리줄이 "냉동보관(-18℃)" → frozen. 안전재고 0.
+// 넣지 않는 것: 원재료·영양정보·조리법·가격·사진·바코드.
+// 원문이 서로 어긋나는 곳은 고치지 않고 memo 에 적는다(note 에 들어간다):
+//   - 10·11번의 맛 설명은 11쪽 표에 서로 바뀐 것처럼 적혀 있다(자색고구마맛 ↔ 초코. 쪽 그림으로 확인). **문서 그대로** 넣었으므로 소개서에도 그대로 찍힌다 — 회사가 확인할 값.
+//   - 22번은 머리줄 중량(350 g)과 영양정보 칸의 총 내용량(300 g)이 다르다. 머리줄 표기를 썼다.
+// **멱등 키는 코드가 아니라 note 맨 앞의 표식 `[자료 회사소개서 제품 NN]` 이다**(사람이 코드를 바꾼 뒤 다시 돌려도 새로 넣지 않는다. 표식을 지우면 다시 들어간다).
+
+export type DocProduct = {
+  /** 소개서에 나오는 순서(1~45). 임시 코드와 표식의 번호 */
+  no: number;
+  /** 회사소개서의 쪽 */
+  page: number;
+  name: string;
+  category: string;
+  spec: string;
+  /** 소비기한 원문 */
+  shelfLife: string;
+  /** 환산값(원문은 shelfLife) */
+  shelfLifeDays: number;
+  /** 맛 설명 표의 글(소개 문구로 쓴다). 표가 없는 구역은 null */
+  taste: string | null;
+  /** 원문의 어긋남·추정 등 비고에 덧붙일 글 */
+  memo: string | null;
+};
+
+export const DOC_PRODUCT_UNIT = "개"; // 임시(자료에 단위가 없다)
+export const DOC_PRODUCT_STORAGE_TEXT = "냉동보관(-18℃)"; // 45건의 머리줄 모두
+
+export const DOC_PRODUCTS: DocProduct[] = [
+  { no: 1, page: 7, name: "커피콩빵", category: "알앤알 커피콩빵", spec: "90 g / 450 g", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "기분 좋은 커피향이 입안 가득 퍼지는 맛", memo: "원문 메모: 원재료 글에 '정제소금(국내삼)'으로 적혀 있다(다른 제품은 '국내산'). 원문 그대로 둠." },
+  { no: 2, page: 7, name: "플레인콩빵", category: "알앤알 커피콩빵", spec: "90 g / 450 g", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "달달한 바닐라향이 은은하게 퍼지는 맛", memo: "원문 메모: 원재료 글에 '클루코노델타락톤'으로 적혀 있다(다른 제품은 '글루코노델타락톤'). 원문 그대로 둠." },
+  { no: 3, page: 7, name: "바나나맛콩빵", category: "알앤알 커피콩빵", spec: "90 g / 450 g", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "달콤한 바나나 우유가 떠오르는 중독적인 맛", memo: null },
+  { no: 4, page: 7, name: "슈크림콩빵", category: "알앤알 커피콩빵", spec: "90 g / 450 g", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "부드럽고 달콤한 슈크림이 가득한 맛", memo: null },
+  { no: 5, page: 8, name: "하루단백 커피콩빵", category: "하루단백 커피콩빵", spec: "300 g", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "기분 좋은 커피향이 입안 가득 퍼지는 맛", memo: "맛 설명 표의 이름 칸은 '하루단백' 없이 '커피콩빵' · 원문 메모: 원재료 글에 '커커피원두100%'로 적혀 있다. 원문 그대로 둠." },
+  { no: 6, page: 8, name: "하루단백 플레인콩빵", category: "하루단백 커피콩빵", spec: "300 g", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "담백하고 고소한, 부담없이 즐길 수 있는 맛", memo: "맛 설명 표의 이름 칸은 '하루단백' 없이 '플레인콩빵'" },
+  { no: 7, page: 11, name: "커피콩빵 반죽", category: "알앤알 커피콩빵 반죽", spec: "1kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "향긋한 커피 풍미가 입안 가득 퍼지는 반죽", memo: null },
+  { no: 8, page: 11, name: "플레인콩빵 반죽", category: "알앤알 커피콩빵 반죽", spec: "1kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "달콤한 바닐라향이 느껴지는 반죽", memo: "원문 메모: 원재료 글에 '제살인산칼슘', '글루코노-δ-락톤-버터치즈분말'로 적혀 있다. 원문 그대로 둠." },
+  { no: 9, page: 11, name: "바나나맛콩빵 반죽", category: "알앤알 커피콩빵 반죽", spec: "1kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "부드럽고 달달한 바나나향이 더해진 반죽", memo: null },
+  { no: 10, page: 11, name: "자색고구마맛콩빵 반죽", category: "알앤알 커피콩빵 반죽", spec: "1kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "달콤쌉싸름한 초코향이 가득한 반죽", memo: "원문 메모: 11쪽 왼쪽 맛 설명 표에서 이 제품 옆에 '달콤쌉싸름한 초코향이 가득한 반죽'이 적혀 있다. 초코콩빵 반죽의 설명과 서로 바뀐 것으로 보이나 문서에 적힌 그대로 옮겼다. 원재료 글에 '포토당'으로 적혀 있다." },
+  { no: 11, page: 11, name: "초코콩빵 반죽", category: "알앤알 커피콩빵 반죽", spec: "1kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "달콤한 고구마의 맛이 그대로 느껴지는 반죽", memo: "원문 메모: 11쪽 왼쪽 맛 설명 표에서 이 제품 옆에 '달콤한 고구마의 맛이 그대로 느껴지는 반죽'이 적혀 있다. 자색고구마맛콩빵 반죽의 설명과 서로 바뀐 것으로 보이나 문서에 적힌 그대로 옮겼다. 원재료 글에 '글루코노텔타락톤', '머핀믹스22%'(다른 제품은 '머핀믹스-클래식')로 적혀 있다." },
+  { no: 12, page: 11, name: "쌀 반죽", category: "알앤알 커피콩빵 반죽", spec: "1kg / 5kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "다양하게 활용 가능한 쌀가루가 들어간 달콤한 반죽", memo: null },
+  { no: 13, page: 12, name: "바삭 붕어빵 반죽", category: "알앤알 디저트 반죽", spec: "1kg / 5kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "찐찹쌀가루가 들어가 바삭한 식감의 붕어빵용 반죽", memo: null },
+  { no: 14, page: 12, name: "올인원 빵반죽", category: "알앤알 디저트 반죽", spec: "1kg / 5kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "폭신폭신 부드러운 와플/핫케이크/머핀용 반죽", memo: "원문 메모: 원재료 글의 괄호가 맞지 않고('마가린｛팜유(말레이시아산)｝,팜올레인유(말레이시아산)｝') 'L-주석산소칼륨'으로 적혀 있다. 원문 그대로 둠." },
+  { no: 15, page: 12, name: "아메리칸 와플 반죽", category: "알앤알 디저트 반죽", spec: "1kg / 5kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "얇고 바삭바삭한 식감의 아메리칸 와플용 반죽", memo: null },
+  { no: 16, page: 12, name: "벨기에 와플 반죽", category: "알앤알 디저트 반죽", spec: "1kg / 5kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "푹신하고 부드러운 식감의 벨기에 와플용 반죽", memo: null },
+  { no: 17, page: 12, name: "쌀반죽3(호두과자, 땅콩빵 등)", category: "알앤알 디저트 반죽", spec: "1kg", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "호두과자, 땅콩빵, 십원빵 등 베이킹용 반죽", memo: "원문 메모: 영양정보 표의 값이 같은 쪽 '아메리칸 와플 반죽'과 열량(266 / 246 kcal)만 빼고 모두 같다. 문서의 복사 실수일 수 있다. 왼쪽 표의 이름은 '쌀반죽3'." },
+  { no: 18, page: 14, name: "감자빵", category: "알앤알 구황작물빵", spec: "400 g(80 g x 5개)", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "포슬포슬 부드러운 국내산 찐감자 가득", memo: null },
+  { no: 19, page: 14, name: "고구마빵", category: "알앤알 구황작물빵", spec: "400 g (80 g x 5개)", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "달콤하고 진한 고구마의 풍미 가득", memo: null },
+  { no: 20, page: 14, name: "옥수수빵", category: "알앤알 구황작물빵", spec: "350 g (70 g x 5개)", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "톡톡 터지는 옥수수알과 크림치즈의 조화", memo: null },
+  { no: 21, page: 14, name: "통밤빵", category: "알앤알 구황작물빵", spec: "400 g (80 g x 5개)", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "달콤한 백앙금과 통밤이 어우러진 깊은 맛", memo: null },
+  { no: 22, page: 14, name: "땅콩빵", category: "알앤알 구황작물빵", spec: "350 g(70 g x 5개)", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "고소한 땅콩버터에 오독오독 땅콩알 듬뿍", memo: "원문 메모: 제품 머리줄은 '중량 350 g(70 g x 5개)'인데 영양정보 칸은 '총 내용량 300 g(70 g x 5개)'로 서로 다르다(70 g x 5 = 350 g)." },
+  { no: 23, page: 14, name: "호두빵", category: "알앤알 구황작물빵", spec: "400 g (80 g x 5개)", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: "호두분말 넣은 팥소와 바삭한 소보루 토핑의 만남", memo: null },
+  { no: 24, page: 17, name: "쌀땅콩빵", category: "꼬소당 쌀땅콩빵", spec: "300 g", shelfLife: "제조일로부터 1년", shelfLifeDays: 365, taste: null, memo: null },
+  { no: 25, page: 18, name: "잉글리쉬머핀 샌드위치", category: "완/반제 디저트류", spec: "120 g(120 g x 1개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: null },
+  { no: 26, page: 18, name: "불고기치아바타샌드위치", category: "완/반제 디저트류", spec: "195 g (195 g x 1개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: null },
+  { no: 27, page: 18, name: "스파이시치킨샌드위치", category: "완/반제 디저트류", spec: "195 g (195 g x 1개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: null },
+  { no: 28, page: 18, name: "플레인치아바타", category: "완/반제 디저트류", spec: "2,160 g (108 g x 20개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: null },
+  { no: 29, page: 19, name: "플레인 스콘", category: "완/반제 디저트류", spec: "100 g", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 30, page: 19, name: "우유크림카스테라", category: "완/반제 디저트류", spec: "120 g", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄) · 원문 메모: 영양정보 표의 왼쪽 열은 '1개(120g)당', 오른쪽 열은 '1회(120g)당'으로 적혀 있다." },
+  { no: 31, page: 19, name: "초코 스콘", category: "완/반제 디저트류", spec: "100 g", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 32, page: 19, name: "모카번", category: "완/반제 디저트류", spec: "480 g (80 g x 6개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄) · 원문 메모: 중량은 480 g (80 g x 6개)인데 영양정보는 '100g 당 313 kcal' 기준이다." },
+  { no: 33, page: 19, name: "크로크무슈", category: "완/반제 디저트류", spec: "140 g", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 34, page: 19, name: "크림치즈갈릭브레드", category: "완/반제 디저트류", spec: "480 g (80 g x 6개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 35, page: 19, name: "허니브레드", category: "완/반제 디저트류", spec: "190 g", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 36, page: 19, name: "바질햄치즈 크로크무슈", category: "완/반제 디저트류", spec: "180 g", shelfLife: "제조일로부터 9개월", shelfLifeDays: 270, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 37, page: 20, name: "클래식 크로와상 생지", category: "완/반제 디저트류", spec: "2,100 g(70 g x 30개)", shelfLife: "제조일로부터 9개월", shelfLifeDays: 270, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄) · 원문 메모: 영양정보 표의 왼쪽 열은 '1개(70g)당', 오른쪽 열은 '1회(70g)당'으로 적혀 있다." },
+  { no: 38, page: 20, name: "바로생지 F버터 크로와상", category: "완/반제 디저트류", spec: "700 g (70g x 10개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 39, page: 20, name: "유러피안 버터 크로와상 플러스 생지", category: "완/반제 디저트류", spec: "2,100 g(70 g x 30개)", shelfLife: "제조일로부터 9개월", shelfLifeDays: 270, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 40, page: 20, name: "바로생지 베이직 크로와상", category: "완/반제 디저트류", spec: "700 g (70g x 10개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 41, page: 20, name: "유러피안 미니 버터 크로와상 플러스 생지", category: "완/반제 디저트류", spec: "1,800 g (30 g x 60개)", shelfLife: "제조일로부터 9개월", shelfLifeDays: 270, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 42, page: 20, name: "사각 페이스트리 시트", category: "완/반제 디저트류", spec: "1,800 g (60 g x 30개)", shelfLife: "제조일로부터 9개월", shelfLifeDays: 270, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄) · 원문 메모: 원재료 글에 '효모제(a-아밀라아제…)'로 적혀 있다(RTP 크로와상 생지는 '효소제')." },
+  { no: 43, page: 20, name: "RTP 크로와상 생지", category: "완/반제 디저트류", spec: "1,200 g (60 g x 20개)", shelfLife: "제조일로부터 9개월", shelfLifeDays: 270, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+  { no: 44, page: 20, name: "통밀깜빠뉴", category: "완/반제 디저트류", spec: "700 g (350 g x 2개)", shelfLife: "제조일로부터 12개월", shelfLifeDays: 365, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄) · 원문 메모: 영양정보 칸에 '100g 당 786 kcal'라고 적혀 있는데 표의 열은 '1개(350g)당'이다. 기준이 어긋나 보인다." },
+  { no: 45, page: 21, name: "메이플피칸파이", category: "완/반제 디저트류", spec: "1,164 g (97 g x 12개)", shelfLife: "제조일로부터 6개월", shelfLifeDays: 180, taste: null, memo: "분류는 추정(19~21쪽에는 구역 제목이 없어 18쪽 구역에 이어지는 것으로 봄)" },
+];
+
+const pad = (n: number, width: number) => String(n).padStart(width, "0");
+
+/** 임시 품목 코드(TMP-001 ~). 멱등 키가 아니다 — 사람이 바꾼다. */
+export function docProductCode(no: number): string {
+  return `TMP-${pad(no, 3)}`;
+}
+
+/** 품목 비고 맨 앞의 표식. 이것이 멱등 키다. */
+export function docProductMarker(no: number): string {
+  return `[자료 회사소개서 제품 ${pad(no, 2)}]`;
+}
+
+export function docProductNote(p: DocProduct): string {
+  const base = `${docProductMarker(p.no)} 임시 코드·단위 임시 · 소비기한 원문 "${p.shelfLife}"(일수는 환산값) · 보관 원문 "${DOC_PRODUCT_STORAGE_TEXT}" · 회사소개서 ${p.page}쪽`;
+  return p.memo ? `${base} · ${p.memo}` : base;
+}
+
+/** 화면의 품목 폼과 같은 모양(itemSchema 로 검증한다). */
+export function docProductInput(p: DocProduct) {
+  return {
+    code: docProductCode(p.no),
+    name: p.name,
+    itemType: "finished",
+    category: p.category,
+    unit: DOC_PRODUCT_UNIT,
+    spec: p.spec,
+    storageCondition: "frozen",
+    safetyStock: "0",
+    shelfLifeDays: String(p.shelfLifeDays),
+    showInBrochure: true,
+    brochureText: p.taste ?? "",
+    note: docProductNote(p),
+    barcodes: [],
+  };
+}
+
 // ───────────────────────── 실행 ─────────────────────────
 
 export type ImportCompanyDocsResult = {
@@ -408,6 +538,10 @@ export type ImportCompanyDocsResult = {
   certifications: number;
   intellectualProperties: number;
   exportRecords: number;
+  /** 새로 넣은 제품(품목) 수 */
+  products: number;
+  /** 임시 코드가 이미 다른 품목에 쓰이고 있어 넣지 않은 제품("TMP-001 이름") */
+  skippedProducts: string[];
   /** 올린 인증서 사본 파일 수 */
   certificateFiles: number;
   /** 폴더에 없거나 읽지 못해 올리지 않은 사본 */
@@ -456,6 +590,8 @@ export async function importCompanyDocs(db: Db, options: { now: Date; dir?: stri
     certifications: 0,
     intellectualProperties: 0,
     exportRecords: 0,
+    products: 0,
+    skippedProducts: [],
     certificateFiles: 0,
     missingFiles: [],
     skippedPersonalFiles: [],
@@ -507,6 +643,20 @@ export async function importCompanyDocs(db: Db, options: { now: Date; dir?: stri
       if (found.length > 0) continue;
       await saveExportRecord(tx, { actor, input: exportRecordSchema.parse({ ...row, showInBrochure: row.showInBrochure ?? true }), now });
       result.exportRecords += 1;
+    }
+
+    // 제품(품목): 표식으로 찾아 없을 때만 넣는다. 임시 코드를 이미 다른 품목이 쓰고 있으면 그 줄은 건너뛰고 알린다(코드를 바꿔 넣지 않는다).
+    for (const row of DOC_PRODUCTS) {
+      const found = await tx.select({ id: item.id }).from(item).where(like(item.note, `${docProductMarker(row.no)}%`)).limit(1);
+      if (found.length > 0) continue;
+      const input = itemSchema.parse(docProductInput(row));
+      const taken = await tx.select({ id: item.id }).from(item).where(eq(item.code, input.code)).limit(1);
+      if (taken.length > 0) {
+        result.skippedProducts.push(`${input.code} ${row.name}`);
+        continue;
+      }
+      await saveItem(tx, { actor, input, now });
+      result.products += 1;
     }
 
     // 기본 시드의 [샘플] 행: 실제 자료와 함께 소개서에 나오지 않게 노출만 끈다.

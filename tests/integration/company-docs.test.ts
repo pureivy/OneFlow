@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { and, eq, like } from "drizzle-orm";
+import { and, asc, eq, like } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   appUser,
@@ -24,6 +24,11 @@ import {
   DOC_EXPORT_RECORDS,
   DOC_HISTORY,
   DOC_INTELLECTUAL_PROPERTIES,
+  DOC_PRODUCTS,
+  docProductCode,
+  docProductInput,
+  docProductMarker,
+  docProductNote,
   importCompanyDocs,
 } from "@/db/seed/company-docs";
 import { seedDemoCompany } from "@/db/seed/demo-company";
@@ -32,6 +37,8 @@ import { deleteAttachments, getAttachment, removeFiles } from "@/lib/storage";
 import { formatExportAmount, getBrochureData, getBrochureIncludeOrg, loadBrochureImages } from "@/modules/company/brochure";
 import { CERTIFICATE_KIND, LOGO_OWNER } from "@/modules/company/queries";
 import { setBrochureIncludeOrg } from "@/modules/company/service";
+import { saveItem } from "@/modules/inventory/service";
+import { itemSchema } from "@/modules/inventory/validators";
 import { renderCompanyProfilePdf } from "@/pdf/CompanyProfile";
 import { resetAndSeed, testDb } from "../helpers/db";
 import { pdfText, squash } from "./pdf-text";
@@ -114,6 +121,52 @@ describe("회사 자료 가져오기", () => {
     expect(DOC_HISTORY.find((h) => h.period === "2016")).toMatchObject({ title: "(주)알앤알코리아 시작", description: null });
   });
 
+  it("제품 45건: 번호·표식·임시 코드가 겹치지 않고, 화면의 품목 스키마를 그대로 통과한다(글자 수 한도 포함)", () => {
+    expect(DOC_PRODUCTS).toHaveLength(45);
+    expect(DOC_PRODUCTS.map((p) => p.no)).toEqual(Array.from({ length: 45 }, (_, i) => i + 1));
+    expect(docProductCode(1)).toBe("TMP-001");
+    expect(docProductCode(45)).toBe("TMP-045");
+    expect(docProductMarker(7)).toBe("[자료 회사소개서 제품 07]");
+    expect(new Set(DOC_PRODUCTS.map((p) => docProductMarker(p.no))).size).toBe(45);
+    for (const p of DOC_PRODUCTS) {
+      const input = itemSchema.parse(docProductInput(p));
+      // 스키마가 값을 바꾸지 않는다(자르거나 다듬지 않는다): 이름·규격·분류·문구는 자료 표기 그대로 들어간다
+      expect(input).toMatchObject({
+        code: docProductCode(p.no),
+        name: p.name,
+        itemType: "finished",
+        category: p.category,
+        unit: "개",
+        spec: p.spec,
+        storageCondition: "frozen",
+        safetyStock: "0.000",
+        shelfLifeDays: p.shelfLifeDays,
+        showInBrochure: true,
+        brochureText: p.taste,
+        barcodes: [],
+      });
+      const note = docProductNote(p);
+      expect(input.note).toBe(note);
+      expect(note.startsWith(docProductMarker(p.no))).toBe(true);
+      // 덧붙인 글은 조각마다 " · " 로 나뉜다(앞 문구와 "원문 메모:" 가 붙어 나가지 않는다).
+      expect(note).not.toMatch(/(?<! · )원문 메모:/);
+      expect(note).not.toMatch(/(?<! · )분류는 추정/);
+      expect(note).toContain("임시 코드·단위 임시");
+      expect(note).toContain(`소비기한 원문 "${p.shelfLife}"`);
+      expect(note).toContain(`회사소개서 ${p.page}쪽`);
+      expect(`${p.name}${p.category}${p.taste ?? ""}${note}`).not.toContain("샘플");
+    }
+    // 소비기한 일수는 원문에서 환산한 값이다
+    const days: Record<string, number> = { "제조일로부터 1년": 365, "제조일로부터 12개월": 365, "제조일로부터 9개월": 270, "제조일로부터 6개월": 180 };
+    expect(DOC_PRODUCTS.every((p) => days[p.shelfLife] === p.shelfLifeDays)).toBe(true);
+    // 맛 설명 표가 있는 구역(7·8·11·12·14쪽)만 소개 문구가 있다. 문장을 만들어 넣지 않는다
+    expect(DOC_PRODUCTS.filter((p) => p.taste !== null).map((p) => p.no)).toEqual(Array.from({ length: 23 }, (_, i) => i + 1));
+    // 원문이 어긋나는 곳은 고치지 않고 비고에 적는다
+    expect(docProductNote(DOC_PRODUCTS[9])).toContain("서로 바뀐 것으로 보이나");
+    expect(docProductNote(DOC_PRODUCTS[21])).toContain("총 내용량 300 g");
+    expect(docProductNote(DOC_PRODUCTS[28])).toContain("분류는 추정");
+  });
+
   it("수출 금액 표기: 외화 줄은 문서의 원화 금액을 괄호로 함께, 원화가 없으면 외화만, 원화 줄은 한 번만", () => {
     expect(formatExportAmount("1315.87", "USD", "1748000.00")).toBe("USD 1,315.87 (KRW 1,748,000)");
     expect(formatExportAmount("165.00", "USD", null)).toBe("USD 165");
@@ -131,6 +184,8 @@ describe("회사 자료 가져오기", () => {
       certifications: DOC_CERTIFICATIONS.length,
       intellectualProperties: DOC_INTELLECTUAL_PROPERTIES.length,
       exportRecords: DOC_EXPORT_RECORDS.length,
+      products: 45,
+      skippedProducts: [],
       certificateFiles: 2,
       sampleLogoRemoved: true,
       organization: "off",
@@ -191,7 +246,30 @@ describe("회사 자료 가져오기", () => {
 
     // [샘플] 품목·거래처: 노출만 꺼지고 나머지 값과 바코드는 그대로다
     const items = await db.select().from(item);
-    expect(items.filter((i) => i.showInBrochure)).toHaveLength(0);
+    expect(items.filter((i) => i.showInBrochure && i.name.startsWith("[샘플]"))).toHaveLength(0);
+    // 제품 45건: 임시 코드의 품목으로 들어가고 소개서에 나간다. 바코드·사진·재고는 만들지 않는다
+    const products = items.filter((i) => i.code.startsWith("TMP-")).sort((a, b) => a.code.localeCompare(b.code));
+    expect(products).toHaveLength(45);
+    expect(items).toHaveLength(SEED_ITEMS.length + 45);
+    expect(products.every((i) => i.showInBrochure && i.isActive && i.itemType === "finished" && i.storageCondition === "frozen" && i.unit === "개")).toBe(true);
+    expect(products.every((i) => i.safetyStock === "0.000")).toBe(true);
+    expect(products.map((i) => i.name)).toEqual(DOC_PRODUCTS.map((p) => p.name));
+    expect(products[0]).toMatchObject({
+      code: "TMP-001",
+      name: "커피콩빵",
+      category: "알앤알 커피콩빵",
+      spec: "90 g / 450 g",
+      shelfLifeDays: 365,
+      brochureText: "기분 좋은 커피향이 입안 가득 퍼지는 맛",
+    });
+    expect(products[0].note).toBe('[자료 회사소개서 제품 01] 임시 코드·단위 임시 · 소비기한 원문 "제조일로부터 1년"(일수는 환산값) · 보관 원문 "냉동보관(-18℃)" · 회사소개서 7쪽 · ' + DOC_PRODUCTS[0].memo);
+    expect(products[35]).toMatchObject({ code: "TMP-036", name: "바질햄치즈 크로크무슈", category: "완/반제 디저트류", spec: "180 g", shelfLifeDays: 270, brochureText: null });
+    expect(products[43]).toMatchObject({ code: "TMP-044", name: "통밀깜빠뉴", spec: "700 g (350 g x 2개)", shelfLifeDays: 365 });
+    expect(products[44]).toMatchObject({ code: "TMP-045", name: "메이플피칸파이", shelfLifeDays: 180 });
+    expect(JSON.stringify(products)).not.toContain("샘플");
+    const productIds = new Set(products.map((i) => i.id));
+    expect((await db.select().from(itemBarcode)).filter((b) => productIds.has(b.itemId))).toHaveLength(0);
+    expect((await db.select().from(attachment).where(eq(attachment.ownerTable, "item"))).filter((a) => productIds.has(a.ownerId))).toHaveLength(0);
     for (const seed of SEED_ITEMS) {
       const row = items.find((i) => i.code === seed.code)!;
       expect(row).toMatchObject({ name: seed.name, category: seed.category, safetyStock: seed.safetyStock, brochureText: seed.brochureText, isActive: true });
@@ -220,7 +298,11 @@ describe("회사 자료 가져오기", () => {
     expect(amounts).toContain("2024년 8월 USD 165");
     expect(amounts).toContain("2022년 KRW 524,340");
     expect(data.exhibitions).toHaveLength(0);
-    expect(data.products).toHaveLength(0);
+    // 제품 구역: 45건이 소개서 순서(임시 코드 순)대로, 이름·규격(중량)·맛 설명만. 사진은 없다
+    expect(data.products).toHaveLength(45);
+    expect(data.products.map((p) => p.name)).toEqual(DOC_PRODUCTS.map((p) => p.name));
+    expect(data.products[0]).toEqual({ name: "커피콩빵", spec: "90 g / 450 g", text: "기분 좋은 커피향이 입안 가득 퍼지는 맛", photo: null });
+    expect(data.products.every((p) => p.photo === null)).toBe(true);
     expect(data.partners).toHaveLength(0);
     expect(data.organization).toHaveLength(0);
     expect(data.logo).toBeNull();
@@ -231,6 +313,7 @@ describe("회사 자료 가져오기", () => {
     const audits = await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "certification"), eq(auditLog.action, "create")));
     expect(audits).toHaveLength(DOC_CERTIFICATIONS.length);
     expect(await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "item"), eq(auditLog.action, "update")))).toHaveLength(2);
+    expect(await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "item"), eq(auditLog.action, "create")))).toHaveLength(45);
     expect(await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "partner"), eq(auditLog.action, "update")))).toHaveLength(2);
   });
 
@@ -244,6 +327,15 @@ describe("회사 자료 가져오기", () => {
       expect(text).toContain(squash("GALBI MARINADE (10KG) 236EA"));
       expect(text).not.toContain("STRETCH");
       expect(text).not.toContain("샘플");
+      // 제품 구역: 45건의 이름·중량과 맛 설명(있는 것)이 찍힌다. 임시 코드·비고는 찍히지 않는다
+      expect(text).toContain(squash("제품 소개"));
+      for (const p of DOC_PRODUCTS) {
+        expect(text).toContain(squash(p.name));
+        expect(text).toContain(squash(p.spec));
+        if (p.taste) expect(text).toContain(squash(p.taste));
+      }
+      expect(text).not.toContain("TMP-");
+      expect(text).not.toContain(squash("임시 코드"));
       expect(text.includes(squash("USD 5,239 (KRW 8,024,000)"))).toBe(canViewAmount);
       // 인증 표: 앞 날짜가 증서 날짜라 "유효기간"이라 부르지 않는다(HACCP·벤처의 유효기간 시작일은 증서 날짜와 다르고 연구소는 시작일이 없다)
       expect(text).toContain(squash("취득일 ~ 만료일"));
@@ -260,6 +352,7 @@ describe("회사 자료 가져오기", () => {
       cert: (await db.select().from(certification)).length,
       ip: (await db.select().from(intellectualProperty)).length,
       exp: (await db.select().from(exportRecord)).length,
+      item: (await db.select().from(item)).length,
       attach: (await db.select().from(attachment)).length,
       audit: (await db.select().from(auditLog)).length,
     });
@@ -272,6 +365,8 @@ describe("회사 자료 가져오기", () => {
       certifications: 0,
       intellectualProperties: 0,
       exportRecords: 0,
+      products: 0,
+      skippedProducts: [],
       certificateFiles: 0,
       samplesHidden: 0,
       sampleLogoRemoved: false,
@@ -282,6 +377,59 @@ describe("회사 자료 가져오기", () => {
     expect(await count()).toEqual(before);
     expect(await storedFiles()).toEqual(filesBefore);
     expect((await db.select().from(companyProfile))[0].phone).toBe("000-0000");
+  });
+
+  it("제품의 멱등 키는 코드가 아니라 비고의 표식이다: 코드·이름을 바꾼 뒤 다시 돌려도 0건이고, 임시 코드가 이미 쓰이고 있으면 그 줄만 건너뛴다", async () => {
+    const db = testDb();
+    const [ceo] = await db.select({ id: appUser.id }).from(appUser).where(eq(appUser.role, "ceo")).limit(1);
+    const total = async () => (await db.select().from(item)).length;
+    const before = await total();
+    const [first] = await db.select().from(item).where(eq(item.code, "TMP-001"));
+    const [second] = await db.select().from(item).where(eq(item.code, "TMP-002"));
+    // ① 사람이 화면에서 코드를 이카운트 코드로, 이름·규격도 바꿨다(비고는 그대로)
+    await db.update(item).set({ code: "EC-10001", name: "커피콩빵 450g", spec: "450 g", showInBrochure: false }).where(eq(item.id, first.id));
+    try {
+      const r = await importCompanyDocs(db, { now: NOW });
+      expect(r).toMatchObject({ products: 0, skippedProducts: [] });
+      expect(await total()).toBe(before);
+      expect(await db.select().from(item).where(eq(item.code, "TMP-001"))).toHaveLength(0);
+      expect((await db.select().from(item).where(eq(item.id, first.id)))[0]).toMatchObject({ code: "EC-10001", name: "커피콩빵 450g", spec: "450 g", showInBrochure: false });
+
+      // ② 표식이 지워진 품목은 다시 들어가야 하지만, 그 임시 코드를 다른 품목이 쓰고 있으면 넣지 않고 알린다(코드를 바꿔 넣지 않는다)
+      await db.update(item).set({ note: "사람이 고친 비고" }).where(eq(item.id, second.id));
+      const blocked = await importCompanyDocs(db, { now: NOW });
+      expect(blocked).toMatchObject({ products: 0, skippedProducts: ["TMP-002 플레인콩빵"] });
+      expect(await total()).toBe(before);
+      expect((await db.select().from(item).where(eq(item.id, second.id)))[0].note).toBe("사람이 고친 비고");
+
+      // ③ 그 품목의 코드가 바뀌어 임시 코드가 비면 그 한 건만 새로 들어간다(표식을 지우면 다시 들어간다는 뜻이기도 하다)
+      await db.update(item).set({ code: "EC-10002" }).where(eq(item.id, second.id));
+      const again = await importCompanyDocs(db, { now: NOW });
+      expect(again).toMatchObject({ products: 1, skippedProducts: [] });
+      expect(await total()).toBe(before + 1);
+      const [created] = await db.select().from(item).where(eq(item.code, "TMP-002"));
+      expect(created).toMatchObject({ name: "플레인콩빵", note: docProductNote(DOC_PRODUCTS[1]) });
+      expect(created.id).not.toBe(second.id);
+    } finally {
+      // 뒤의 테스트를 위해 처음 상태로: 새로 생긴 줄을 지우고 두 품목을 되돌린다
+      const extra = await db.select().from(item).where(and(eq(item.code, "TMP-002"), like(item.note, `${docProductMarker(2)}%`)));
+      for (const row of extra) if (row.id !== second.id) await db.delete(item).where(eq(item.id, row.id));
+      await db.update(item).set({ code: first.code, name: first.name, spec: first.spec, showInBrochure: true }).where(eq(item.id, first.id));
+      await db.update(item).set({ code: second.code, note: second.note }).where(eq(item.id, second.id));
+    }
+    expect(await total()).toBe(before);
+    expect((await importCompanyDocs(db, { now: NOW })).products).toBe(0);
+    // 화면의 저장(saveItem)으로 코드를 바꿔도 같다: 비고를 그대로 두는 한 다시 들어가지 않는다
+    const [third] = await db.select().from(item).where(eq(item.code, "TMP-003"));
+    const edit = itemSchema.parse({ ...docProductInput(DOC_PRODUCTS[2]), id: third.id, code: "ec-10003" });
+    await db.transaction((tx) => saveItem(tx, { actor: ceo, input: edit, now: NOW }));
+    try {
+      expect((await importCompanyDocs(db, { now: NOW })).products).toBe(0);
+      expect((await db.select().from(item).where(eq(item.id, third.id)))[0].code).toBe("EC-10003");
+      expect(await total()).toBe(before);
+    } finally {
+      await db.update(item).set({ code: "TMP-003" }).where(eq(item.id, third.id));
+    }
   });
 
   it("사람이 조직 구역을 다시 켰으면 그대로 둔다. [샘플] 이 아닌 품목·거래처의 노출도 건드리지 않는다", async () => {
@@ -298,7 +446,9 @@ describe("회사 자료 가져오기", () => {
       expect(r).toMatchObject({ organization: "kept", samplesHidden: 1, certificateFiles: 0 });
       expect(r.skippedPersonalFiles).toHaveLength(0);
       expect(await getBrochureIncludeOrg(db)).toBe(true);
-      expect((await db.select().from(item).where(eq(item.showInBrochure, true))).map((i) => i.code)).toEqual(["FG-001"]);
+      // 노출이 켜진 품목: 사람이 이름을 바꾼 FG-001 과 자료의 제품 45건(다시 켠 [샘플] FG-002 는 꺼졌다)
+      const shown = await db.select().from(item).where(eq(item.showInBrochure, true)).orderBy(asc(item.code));
+      expect(shown.map((i) => i.code)).toEqual(["FG-001", ...DOC_PRODUCTS.map((p) => docProductCode(p.no))]);
       expect((await db.select().from(partner).where(eq(partner.showInBrochure, true))).map((p) => p.code)).toEqual(["C001"]);
     } finally {
       await db.transaction((tx) => setBrochureIncludeOrg(tx, { actor: ceo, includeOrg: false }));

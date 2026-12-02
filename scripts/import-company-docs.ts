@@ -6,7 +6,7 @@ import { assertSafeDatabaseUrl } from "@/lib/db-guard";
 import { resolveTarget, run } from "./_env";
 
 /**
- * (주)알앤알코리아가 준 자료의 회사정보(기본현황·연혁·인증·특허·상표·수출 실적)를 넣는다. 다시 돌려도 중복되지 않는다.
+ * (주)알앤알코리아가 준 자료의 회사정보(기본현황·연혁·인증·특허·상표·수출 실적)와 회사소개서의 제품 45건(임시 코드의 품목)을 넣는다. 다시 돌려도 중복되지 않는다.
  *
  *   pnpm db:import:company-docs --dir "<자료 폴더>"                       # 인증서 사본 PDF 도 올린다(HACCP 은 생년월일을 가린 사본)
  *   pnpm db:import:company-docs --dir "<자료 폴더>" --include-personal    # HACCP 도 가리지 않은 원본을 올린다(HACCP 에 사본이 아직 없을 때만)
@@ -32,6 +32,8 @@ run(async () => {
     console.log(`회사 자료 반영 완료: ${database}`);
     console.log(`  기본현황 ${r.profile === "filled" ? "채움" : "그대로 둠(이미 입력돼 있음)"}`);
     console.log(`  새로 넣은 것 — 연혁 ${r.history}, 인증 ${r.certifications}, 특허·상표 ${r.intellectualProperties}, 수출 실적 ${r.exportRecords}`);
+    console.log(`  제품(품목) ${r.products}건 넣음(임시 코드 TMP-001 ~ TMP-045 · 단위 "개" 임시. 코드는 /master 품목에서 바꾸고, 코드를 확정하기 전에는 재고를 만들지 않습니다)`);
+    for (const skipped of r.skippedProducts) console.log(`  넣지 않은 제품: ${skipped} — 이 임시 코드를 다른 품목이 이미 쓰고 있습니다`);
     console.log(`  인증서 사본 ${r.certificateFiles}건 올림${dir ? "" : "(--dir 없음: 사본은 올리지 않았습니다)"}`);
     if (r.missingFiles.length > 0) console.log(`  찾지 못한 사본: ${r.missingFiles.join(", ")}`);
     for (const masked of r.maskedFiles) console.log(`  개인정보를 가린 사본을 올렸습니다: ${masked}`);
