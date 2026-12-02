@@ -29,13 +29,14 @@ import {
   docProductInput,
   docProductMarker,
   docProductNote,
+  docProductPhotoFile,
   importCompanyDocs,
 } from "@/db/seed/company-docs";
 import { seedDemoCompany } from "@/db/seed/demo-company";
 import { dec } from "@/lib/decimal";
 import { deleteAttachments, getAttachment, removeFiles } from "@/lib/storage";
 import { formatExportAmount, getBrochureData, getBrochureIncludeOrg, loadBrochureImages } from "@/modules/company/brochure";
-import { CERTIFICATE_KIND, LOGO_OWNER } from "@/modules/company/queries";
+import { BROCHURE_PHOTO_KIND, CERTIFICATE_KIND, LOGO_OWNER } from "@/modules/company/queries";
 import { setBrochureIncludeOrg } from "@/modules/company/service";
 import { saveItem } from "@/modules/inventory/service";
 import { itemSchema } from "@/modules/inventory/validators";
@@ -187,10 +188,14 @@ describe("회사 자료 가져오기", () => {
       products: 45,
       skippedProducts: [],
       certificateFiles: 2,
+      productPhotos: 0,
       sampleLogoRemoved: true,
       organization: "off",
     });
     expect(r.missingFiles).toHaveLength(DOC_CERTIFICATIONS.length - withFile.length);
+    // 제품 사진 폴더가 아직 없다: 45건 모두 "사진 파일 없음"으로 알린다(사진 없이도 품목은 들어간다)
+    expect(r.missingProductPhotos).toHaveLength(45);
+    expect(r.missingProductPhotos[0]).toBe("01 커피콩빵");
     // 가린 사본이 폴더에 없다: 원본으로 넘어가지 않고 사본 없이 둔다
     expect(r.maskedFiles).toHaveLength(0);
     expect(r.skippedPersonalFiles).toHaveLength(1);
@@ -518,5 +523,59 @@ describe("회사 자료 가져오기", () => {
     expect(file.fileName).toBe(path.basename(haccp.file).normalize("NFC"));
     expect(await readFile(path.join(process.env.STORAGE_DIR!, file.storageKey), "utf8")).toBe(ORIGINAL_BYTES);
     expect(await db.select().from(attachment).where(like(attachment.storageKey, "certification/%"))).toHaveLength(3);
+  });
+
+  it("제품 사진: 폴더의 제품사진/NN.jpg 를 그 품목의 소개서 사진으로 올린다. 사진이 이미 있는 품목은 그대로 두고, 다시 돌려도 쌓이지 않는다", async () => {
+    const db = testDb();
+    // JPEG 머리(FF D8 FF)만 있는 가짜. 형식은 파일 앞머리로 판별한다
+    const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00]);
+    const withPhoto = [1, 7, 30];
+    for (const no of withPhoto) {
+      const file = path.join(dir, "docs", docProductPhotoFile(no));
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JPEG);
+    }
+    expect(docProductPhotoFile(7)).toBe("제품사진/07.jpg");
+    const itemOf = async (no: number) => (await db.select().from(item).where(like(item.note, `${docProductMarker(no)}%`)))[0];
+    // 30번 품목에는 사람이 이미 다른 사진을 올렸다고 친다(그 행을 그대로 둬야 한다)
+    const item30 = await itemOf(30);
+    await db.insert(attachment).values({
+      ownerTable: "item",
+      ownerId: item30.id,
+      kind: BROCHURE_PHOTO_KIND,
+      fileName: "사람이 올린 사진.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 1,
+      storageKey: "item/manual.jpg",
+    });
+
+    const r = await importCompanyDocs(db, { now: NOW, dir: path.join(dir, "docs") });
+    expect(r).toMatchObject({ products: 0, productPhotos: 2 });
+    expect(r.missingProductPhotos).toHaveLength(45 - 3);
+    for (const no of [1, 7]) {
+      const photo = await getAttachment({ ownerTable: "item", ownerId: (await itemOf(no)).id, kind: BROCHURE_PHOTO_KIND }, db);
+      expect(photo).toMatchObject({ mimeType: "image/jpeg", fileName: `${DOC_PRODUCTS[no - 1].name} (회사소개서 ${DOC_PRODUCTS[no - 1].page}쪽).jpg` });
+      expect(new Uint8Array(await readFile(path.join(process.env.STORAGE_DIR!, photo!.storageKey)))).toEqual(JPEG);
+    }
+    expect((await getAttachment({ ownerTable: "item", ownerId: item30.id, kind: BROCHURE_PHOTO_KIND }, db))?.fileName).toBe("사람이 올린 사진.jpg");
+    // 사진 올리기는 감사 기록을 남긴다
+    const photo1 = await getAttachment({ ownerTable: "item", ownerId: (await itemOf(1)).id, kind: BROCHURE_PHOTO_KIND }, db);
+    expect(
+      await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "attachment"), eq(auditLog.action, "create"), eq(auditLog.entityId, String(photo1!.id)))),
+    ).toHaveLength(1);
+
+    // 소개서: 사진이 있는 제품의 묶음은 1단이 된다(완/반제 디저트류 — 30번에 사진이 생겼다)
+    const data = await getBrochureData({ asOf: "2026-12-02", canViewAmount: false }, db);
+    expect(data.productGroups.map((g) => g.layout)).toEqual(["list", "list", "list", "list", "list", "list", "list"]);
+    expect(data.productGroups.flatMap((g) => g.products).filter((p) => p.photo !== null)).toHaveLength(3);
+
+    const photos = async () => db.select().from(attachment).where(and(eq(attachment.ownerTable, "item"), eq(attachment.kind, BROCHURE_PHOTO_KIND)));
+    const before = await photos();
+    const filesBefore = await storedFiles();
+    const again = await importCompanyDocs(db, { now: NOW, dir: path.join(dir, "docs") });
+    expect(again).toMatchObject({ productPhotos: 0 });
+    expect(await photos()).toEqual(before);
+    expect(await storedFiles()).toEqual(filesBefore);
+    await db.delete(attachment).where(eq(attachment.storageKey, "item/manual.jpg"));
   });
 });

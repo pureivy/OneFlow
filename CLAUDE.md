@@ -288,7 +288,7 @@ export async function savePartnerAction(_prev: ActionResult | null, formData: Fo
 | `docs/conventions/work.md` | 일일업무·현황판 (M3) |
 | `docs/conventions/attachments.md` | 첨부 파일 (M1) |
 | `docs/conventions/company.md` | 회사정보·회사소개서 (M1 — 제품 소개의 분류별 묶음·2단 배치, 연혁의 마지막 두 줄) |
-| `docs/conventions/company-docs-import.md` | 실제 회사 자료 가져오기 (제품 45건) |
+| `docs/conventions/company-docs-import.md` | 실제 회사 자료 가져오기 (제품 45건·제품 사진) |
 | `docs/conventions/inventory.md` | 재고 원장 (M4), 재고 운영 (M8) |
 | `docs/conventions/orders.md` | 발주 (M5) |
 | `docs/conventions/production.md` | 생산계획·지시 (M6), 생산 실적 (M7) |

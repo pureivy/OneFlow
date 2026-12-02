@@ -17,7 +17,7 @@ import type { Db } from "@/lib/db";
 import { getCompanyName, getSetting } from "@/lib/settings";
 import { getAttachment, removeFiles, runUpload } from "@/lib/storage";
 import { BROCHURE_INCLUDE_ORG_KEY } from "@/modules/company/brochure";
-import { CERTIFICATE_KIND, LOGO_OWNER } from "@/modules/company/queries";
+import { BROCHURE_PHOTO_KIND, CERTIFICATE_KIND, LOGO_OWNER } from "@/modules/company/queries";
 import {
   removeCompanyLogo,
   saveCertification,
@@ -29,6 +29,7 @@ import {
   savePartner,
   setBrochureIncludeOrg,
   setCertificateFile,
+  setItemBrochurePhoto,
 } from "@/modules/company/service";
 import {
   certificationSchema,
@@ -49,7 +50,9 @@ import { itemSchema } from "@/modules/inventory/validators";
  *   각 값 옆 주석이 출처 파일이다. 값은 원본 PDF 와 독립 추출본(두 번 읽어 대조한 것) 양쪽에 맞춰 두었다. 고칠 때는 원본과 다시 대조한다.
  * - **제품 45건은 임시 코드(TMP-001 ~ TMP-045)로 품목에 넣는다**(사용자 결정. 아래 "제품" 구역). 자료에 품목 코드·단위가 없어 둘 다 임시 값이다.
  * - **넣지 않는 것(사용자 결정 대기)**: 직원·조직(사번·부서장·계정이 없다 — [샘플] 유지), 거래처, 생산일지 양식의 점검 항목,
- *   제품의 원재료·영양정보·가격·사진·바코드.
+ *   제품의 원재료·영양정보·가격·바코드.
+ * - **제품 사진은 회사소개서의 연출 사진**(2026-12-03 사용자 결정. 포장 사진만 있는 반죽류는 그 사진)을 품목의 소개서 사진으로 올린다.
+ *   사진 파일은 `pnpm db:extract:product-photos`(scripts/extract-product-photos.ts)가 소개서 PDF 에서 꺼내 `<자료 폴더>/제품사진/NN.jpg`에 둔 것이다.
  * - 개인정보(대표자 생년월일, 발명자 주민등록번호·주소, 연구원 주민등록번호·학위)는 넣지 않는다.
  *   **개인정보가 찍힌 사본 PDF 의 원본은 기본으로 올리지 않는다**(`DocCertification.personalInfo`). 인증서 사본은 `company.view`(사무 전원)에게
  *   서빙되기 때문이다. 폴더에 개인정보를 가린 사본(`maskedFile`)이 있으면 그것을 올리고, 없으면 사본 없이 둔다.
@@ -419,7 +422,7 @@ export const DOC_EXPORT_RECORDS: DocExportRecord[] = [
 //   - 유형은 45건 모두 완제품(finished). 다만 18쪽 구역 글이 "알앤알코리아 자체 생산 제품 외에도 유통·판매하는 다양한 디저트"라
 //     25~45번에는 사 와서 파는 상품이 섞여 있을 수 있다(어느 것인지는 자료에 없다 — 사람이 확인할 값). 반죽(7~17번)도 판매하는 제품이라 완제품이다.
 //   - 보관 조건은 45건 모두 머리줄이 "냉동보관(-18℃)" → frozen. 안전재고 0.
-// 넣지 않는 것: 원재료·영양정보·조리법·가격·사진·바코드.
+// 넣지 않는 것: 원재료·영양정보·조리법·가격·바코드. 사진은 넣는다(2026-12-03 — `DOC_PRODUCT_PHOTO_DIR`).
 // 원문이 서로 어긋나는 곳은 고치지 않고 memo 에 적는다(note 에 들어간다):
 //   - 10·11번의 맛 설명은 11쪽 표에 서로 바뀐 것처럼 적혀 있다(자색고구마맛 ↔ 초코. 쪽 그림으로 확인). **문서 그대로** 넣었으므로 소개서에도 그대로 찍힌다 — 회사가 확인할 값.
 //   - 22번은 머리줄 중량(350 g)과 영양정보 칸의 총 내용량(300 g)이 다르다. 머리줄 표기를 썼다.
@@ -511,6 +514,14 @@ export function docProductNote(p: DocProduct): string {
   return p.memo ? `${base} · ${p.memo}` : base;
 }
 
+/** 자료 폴더 안의 제품 사진 폴더(scripts/extract-product-photos.ts 가 만든다). */
+export const DOC_PRODUCT_PHOTO_DIR = "제품사진";
+
+/** 자료 폴더 기준 제품 사진 파일(`제품사진/01.jpg`). */
+export function docProductPhotoFile(no: number): string {
+  return `${DOC_PRODUCT_PHOTO_DIR}/${pad(no, 2)}.jpg`;
+}
+
 /** 화면의 품목 폼과 같은 모양(itemSchema 로 검증한다). */
 export function docProductInput(p: DocProduct) {
   return {
@@ -542,6 +553,10 @@ export type ImportCompanyDocsResult = {
   products: number;
   /** 임시 코드가 이미 다른 품목에 쓰이고 있어 넣지 않은 제품("TMP-001 이름") */
   skippedProducts: string[];
+  /** 올린 제품 사진 수 */
+  productPhotos: number;
+  /** 폴더에 사진 파일이 없어 올리지 않은 제품("01 이름") */
+  missingProductPhotos: string[];
   /** 올린 인증서 사본 파일 수 */
   certificateFiles: number;
   /** 폴더에 없거나 읽지 못해 올리지 않은 사본 */
@@ -569,7 +584,7 @@ function withoutTimestamps<T extends { createdAt: Date; updatedAt: Date }>(row: 
 }
 
 /**
- * 자료를 넣는다. `dir` 은 자료 폴더(인증서 사본을 읽는다. 없으면 사본은 올리지 않는다).
+ * 자료를 넣는다. `dir` 은 자료 폴더(인증서 사본과 `제품사진/`을 읽는다. 없으면 사본·사진은 올리지 않는다).
  * `includePersonal` 이 없으면 개인정보가 찍힌 사본(HACCP — 대표자 생년월일)의 원본은 올리지 않고, 폴더에 가린 사본이 있으면 그것을 올린다.
  * 감사 기록의 행위자는 사용 중인 대표 계정이다(없으면 오류 — 기본 시드를 먼저 넣는다).
  */
@@ -592,6 +607,8 @@ export async function importCompanyDocs(db: Db, options: { now: Date; dir?: stri
     exportRecords: 0,
     products: 0,
     skippedProducts: [],
+    productPhotos: 0,
+    missingProductPhotos: [],
     certificateFiles: 0,
     missingFiles: [],
     skippedPersonalFiles: [],
@@ -780,6 +797,23 @@ export async function importCompanyDocs(db: Db, options: { now: Date; dir?: stri
       );
       await removeFiles(replacedKeys);
       result.certificateFiles += 1;
+    }
+
+    // 제품 사진: 품목마다 따로. 그 품목에 소개서 사진이 이미 있으면 그대로 둔다(사람이 바꾼 사진을 덮지 않는다. 다시 돌려도 쌓이지 않는다).
+    for (const doc of DOC_PRODUCTS) {
+      const [row] = await db.select({ id: item.id }).from(item).where(like(item.note, `${docProductMarker(doc.no)}%`)).limit(1);
+      if (!row) continue;
+      if (await getAttachment({ ownerTable: "item", ownerId: row.id, kind: BROCHURE_PHOTO_KIND }, db)) continue;
+      const source = docProductPhotoFile(doc.no);
+      const data = await readFile(path.join(dir, source)).catch(() => null);
+      if (!data) {
+        result.missingProductPhotos.push(`${pad(doc.no, 2)} ${doc.name}`);
+        continue;
+      }
+      const file = { name: `${doc.name} (회사소개서 ${doc.page}쪽).jpg`.normalize("NFC"), data: new Uint8Array(data) };
+      const { replacedKeys } = await runUpload((written) => db.transaction((tx) => setItemBrochurePhoto(tx, { actor, file, written, itemId: row.id })));
+      await removeFiles(replacedKeys);
+      result.productPhotos += 1;
     }
   }
 

@@ -19,6 +19,7 @@
     "db:seed": "tsx scripts/seed-base.ts",
     "db:seed:demo": "tsx scripts/seed-demo.ts",
     "db:import:company-docs": "tsx scripts/import-company-docs.ts",
+    "db:extract:product-photos": "tsx scripts/extract-product-photos.ts",
     "db:reset": "tsx scripts/db-reset.ts",
     "db:backup": "tsx scripts/db-backup.ts"
   },
