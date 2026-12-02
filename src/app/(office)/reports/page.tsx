@@ -17,14 +17,17 @@ import { getReport } from "@/modules/ai/queries";
 import { buildReportSnapshot } from "@/modules/ai/snapshot";
 import { firstParam } from "@/modules/master/filters";
 import { DownloadLink } from "@/modules/reports/components/download-link";
+import { EcountView } from "@/modules/reports/components/ecount-view";
 import { CashFlowView, ItemProfitTable, MonthForm, PartnerProfitTable, PnlStatement, PnlTrendTable, ProductionCostTable, RangeForm, SalesTrendView } from "@/modules/reports/components/report-tables";
+import { ECOUNT_KINDS } from "@/modules/reports/ecount-format";
+import { canEditEcount, canUseEcount } from "@/modules/reports/ecount-queries";
 import { canExport } from "@/modules/reports/export";
 import { monthStartOf, parseMonth, parseRange } from "@/modules/reports/period";
 import { TREND_MONTHS, getCashFlow, getItemProfitability, getMonthlyPnl, getPartnerProfitability, getPnlTrend, getProductionCosts, getSalesByPeriod } from "@/modules/reports/queries";
 
 export const metadata: Metadata = { title: "보고" };
 
-const TAB_KEYS = ["pnl", "sales", "items", "partners", "cost", "cash", "ai", "ask"] as const;
+const TAB_KEYS = ["pnl", "sales", "items", "partners", "cost", "cash", "ecount", "ai", "ask"] as const;
 const TABS: TabItem[] = [
   { key: "pnl", label: "월 손익" },
   { key: "sales", label: "매출 추이" },
@@ -32,6 +35,7 @@ const TABS: TabItem[] = [
   { key: "partners", label: "거래처별 수익성" },
   { key: "cost", label: "생산원가" },
   { key: "cash", label: "자금 현황" },
+  { key: "ecount", label: "이카운트 올리기" },
   { key: "ai", label: "AI 보고" },
   { key: "ask", label: "질의응답" },
 ];
@@ -39,6 +43,9 @@ const TABS: TabItem[] = [
 /**
  * 보고(M11): 월 손익 · 매출 추이(일별·월별) · 제품별·거래처별 수익성 · 생산원가 · 자금 현황. 전부 금액이라 `report.view` + `view_amount`(대표·관리·영업)만 본다.
  * 기타비용 입력은 `finance.edit`(관리). 기간은 주소(`from`·`to`, 월 손익은 `month`)로 갖고, 기본은 이번 달 1일 ~ 오늘이다.
+ *
+ * "이카운트 올리기" 탭: 매출·매입을 이카운트(ECOUNT ERP)의 웹자료올리기에 붙여넣을 탭 구분 글로 만든다. 보기·만들기는
+ * `export.run` + `view_amount`(`canUseEcount`), 서식·공통 설정 저장은 `finance.edit` + `view_amount`(`canEditEcount`).
  *
  * AI 보고·질의응답(M12) 탭도 같은 권한이다(`canUseAi`). **이 페이지는 모델을 부르지 않는다**: AI 보고 탭은 저장된 보고
  * (`ai_report`)만 읽고, 생성은 버튼(Server Action)이다. 질의응답 탭의 숫자 표는 지금의 스냅샷을 코드가 그린 것이고
@@ -98,6 +105,8 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
         <ProductionCostTable data={(await getProductionCosts(range, amount))!} />
       </>
     );
+  } else if (tab === "ecount") {
+    content = canUseEcount(user) ? <EcountView kind={pickTab(params.kind, ECOUNT_KINDS, "sales")} range={range} canEdit={canEditEcount(user)} /> : <Forbidden />;
   } else if (tab === "ai") {
     const kind = pickTab(params.kind, REPORT_TAB_KINDS, "daily");
     const rawDate = firstParam(params.date);

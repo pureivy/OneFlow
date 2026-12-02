@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { parseDecimal, toAmount } from "@/lib/decimal";
 import { optionalText, requiredId, requiredText } from "@/modules/master/validators";
+import { ECOUNT_KINDS } from "./ecount-format";
 
 /** 보고(M11) 폼 검증. 금액은 문자열로 받아 big.js 로 확인한 뒤 DB 형식 문자열로 돌려준다. */
 
@@ -38,3 +39,22 @@ export const periodCostSchema = z.object({
 export type PeriodCostInput = z.infer<typeof periodCostSchema>;
 
 export const deletePeriodCostSchema = z.object({ id: requiredId("기타비용 항목을 찾을 수 없습니다.") });
+
+// ───────────────────────── 이카운트 올리기 자료 ─────────────────────────
+
+const ecountKind = z.enum(ECOUNT_KINDS, { error: "판매·구매 중 하나를 골라 주세요." });
+
+/** 폼은 열 배열·공통 설정을 JSON 문자열 한 칸으로 보낸다. 내용 검증은 service 가 `sanitizeColumns`·`sanitizeCommon` 으로 한다. */
+const jsonField = (message: string) =>
+  z.string({ error: message }).transform((value, ctx): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      ctx.addIssue({ code: "custom", message });
+      return z.NEVER;
+    }
+  });
+
+export const ecountColumnsSchema = z.object({ kind: ecountKind, columns: jsonField("서식의 열 구성을 읽을 수 없습니다.") });
+export const ecountResetSchema = z.object({ kind: ecountKind });
+export const ecountCommonSchema = z.object({ common: jsonField("공통 설정을 읽을 수 없습니다.") });

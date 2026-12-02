@@ -140,6 +140,12 @@ export const HANDLER_MATRIX: Record<string, HandlerRule> = {
     sample: "/api/export/sales",
     expect: row<number>({ anon: 401, office: 200, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
   },
+  // 이카운트 올리기 자료의 "머리글 포함 내려받기"(CSV): export.run + view_amount(대표, 관리·영업). 기간 없이 요청하면 이번 달이다.
+  // 없는 종류(404)·전표 9,999건 초과(400)는 tests/integration/ecount.test.ts(runEcountDownload)가 따로 본다.
+  "GET /api/export/ecount/[kind]": {
+    sample: "/api/export/ecount/sales",
+    expect: row<number>({ anon: 401, office: 200, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
+  },
   // M12 경영 질의응답: report.view + view_amount(대표, 관리·영업). 표에서는 본문 없이 POST 한다 — 권한을 통과하면 본문 오류 400
   // (모델을 부르지 않는다). 순서는 401 → 403 → 400. 실제 문답은 tests/e2e/ai-report.desktop.spec.ts 가 fake 어댑터로 본다.
   "POST /api/ai/chat": {
@@ -437,6 +443,10 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   // M11 월 손익의 기타비용 입력·삭제 = finance.edit
   "src/modules/reports/actions.ts#savePeriodCostAction": { expect: FINANCE_EDIT },
   "src/modules/reports/actions.ts#deletePeriodCostAction": { expect: FINANCE_EDIT },
+  // 이카운트 올리기 자료의 설정(서식 열 구성·공통 코드): finance.edit + view_amount. 자료 만들기는 조회라 액션이 없다.
+  "src/modules/reports/actions.ts#saveEcountColumnsAction": { expect: FINANCE_EDIT },
+  "src/modules/reports/actions.ts#resetEcountColumnsAction": { expect: FINANCE_EDIT },
+  "src/modules/reports/actions.ts#saveEcountCommonAction": { expect: FINANCE_EDIT },
   "src/modules/ai/actions.ts#generateAiReportAction": { expect: AI_REPORT },
   // M11 가져오기(품목·거래처·기초재고 CSV) = import.run(대표, 관리 부서장, 시스템 관리자 — master.edit 와 같은 범위)
   "src/modules/master/import-actions.ts#importCsvAction": { expect: MASTER_EDIT },

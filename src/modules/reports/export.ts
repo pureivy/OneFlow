@@ -16,7 +16,8 @@ import { getPnlTrend, TREND_MONTHS } from "./queries";
 /**
  * 내보내기(M11): `GET /api/export/[dataset]` 이 부르는 본체. Next API 를 쓰지 않는다(통합 테스트가 직접 부른다).
  *
- * - 형식은 일반 CSV(UTF-8 BOM, CRLF, 숫자는 천 단위 구분 없음). 회계프로그램 종류가 정해지지 않아 전용 양식은 없다.
+ * - 형식은 일반 CSV(UTF-8 BOM, CRLF, 숫자는 천 단위 구분 없음). 이카운트(ECOUNT ERP)의 웹자료올리기에 붙여넣을 자료는
+ *   여기가 아니라 `ecount-format.ts`·`ecount-queries.ts`(보고 > 이카운트 올리기)가 만든다.
  *   열 구성은 `docs/export-formats.md` 에 적는다(여기의 `header` 와 같아야 한다).
  * - 권한: 금액이 담기는 데이터셋은 `export.run` **과** `view_amount` 둘 다 있어야 한다. `ledger`(입출고 내역)는 금액이 없어
  *   `inventory.view`(사무 전원)로 받는다. 현장 단말은 어느 것도 받지 못한다.
