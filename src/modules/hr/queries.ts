@@ -10,11 +10,14 @@ import {
   shiftDate,
   summarize,
   termOn,
+  weeklyReadRange,
+  weeklyTable,
   weekStartOf,
   type AttendanceSettings,
   type DayResult,
   type LeaveBalance,
   type PeriodSummary,
+  type WeekRow,
 } from "./calc";
 import { loadLeaveLedger } from "./leave-service";
 import { getAttendanceSettings, type AttendanceSettingsView } from "./settings";
@@ -232,7 +235,12 @@ export type MonthlySummary = {
   correctedCount: number;
   /** 최대 근무 시간 설정(이상 목록의 문구용) */
   maxShiftHours: number | null;
+  /** 주별 근로시간 표(직원별). 설정이 빠졌으면 null */
+  weekly: WeeklyRow[] | null;
+  /** 이 집계에 쓴 근태 설정(급여 확정 때 요약과 함께 얼린다). 설정이 빠졌으면 null */
+  settings: AttendanceSettings | null;
 };
+export type WeeklyRow = { employee: AttendanceEmployee; weeks: WeekRow[] };
 
 function anomaliesOf(e: AttendanceEmployee, days: readonly DayView[]): Anomaly[] {
   const out: Anomaly[] = [];
@@ -247,28 +255,36 @@ function anomaliesOf(e: AttendanceEmployee, days: readonly DayView[]): Anomaly[]
   return out;
 }
 
-/** 월 근태 집계표(hr.manage). 화면과 CSV 가 이 함수 하나를 쓴다. 금액은 없다. */
+/**
+ * 월 근태 집계표(hr.manage). 화면과 CSV 가 이 함수 하나를 쓴다. 금액은 없다.
+ * 주별 근로시간 표(`weekly` — M14, 시급제 직원의 주휴 판단 자료)도 **같은 일별 판정**에서 묶는다: 그 달 1일이 속한 주의 월요일부터
+ * 말일이 속한 주의 일요일까지 한 번에 판정하고(달을 넘는 주는 앞뒤 달의 기록을 읽는다), 월 합계는 그 가운데 그 달의 날만 더한다.
+ */
 export async function getMonthlySummary(month: string, clock: HrClock, scope: AttendanceScope = { kind: "all" }, db: DbOrTx = getDb()): Promise<MonthlySummary> {
   const { from, to } = monthRange(month);
   const employees = await listAttendanceEmployees(scope, { activeFrom: from }, db);
   const view = await getAttendanceSettings(db);
-  if (!view.settings) return { month, missingSettings: view.missingLabels, rows: null, total: null, anomalies: [], correctedCount: 0, maxShiftHours: view.raw.maxShiftHours ?? null };
-  const judged = await judgeEmployees(db, employees, from, to, clock, view.settings, false);
+  if (!view.settings) return { month, missingSettings: view.missingLabels, rows: null, total: null, anomalies: [], correctedCount: 0, maxShiftHours: view.raw.maxShiftHours ?? null, weekly: null, settings: null };
+  const read = weeklyReadRange(month);
+  const judged = await judgeEmployees(db, employees, read.from, read.to, clock, view.settings, false);
+  const termRows = await loadTermRows(db, employees.map((e) => e.id));
   const rows: SummaryRow[] = [];
+  const weekly: WeeklyRow[] = [];
   const anomalies: Anomaly[] = [];
   const all: DayView[] = [];
   for (const e of employees) {
-    const days = (judged.get(e.id) as Judged).days;
+    const wide = (judged.get(e.id) as Judged).days;
+    const days = wide.filter((d) => d.date >= from && d.date <= to);
     rows.push({ employee: e, summary: summarize(days) });
+    weekly.push({ employee: e, weeks: weeklyTable(wide, (termRows.get(e.id) ?? []).map(toTermSpec), month, clock.today) });
     anomalies.push(...anomaliesOf(e, days));
     all.push(...days);
   }
   const total = summarize(all);
   anomalies.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.employeeId - b.employeeId));
-  return { month, missingSettings: [], rows, total, anomalies, correctedCount: total.correctedCount, maxShiftHours: view.settings.maxShiftHours };
+  return { month, missingSettings: [], rows, total, anomalies, correctedCount: total.correctedCount, maxShiftHours: view.settings.maxShiftHours, weekly, settings: view.settings };
 }
 
-// ── 출근·퇴근 카드 ──────────────────────────────────────────────────────────
 export type PunchState = {
   /** 오늘 적용되는 근무 형태가 있고 재직 중인가. false 면 카드·버튼을 그리지 않는다 */
   eligible: boolean;

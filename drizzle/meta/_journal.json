@@ -85,6 +85,20 @@
       "when": 1796195604753,
       "tag": "0011_m13_hr_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796204015878,
+      "tag": "0012_m14_payroll_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796204029076,
+      "tag": "0013_payroll_slip_frozen",
+      "breakpoints": true
     }
   ]
 }

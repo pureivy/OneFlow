@@ -15,8 +15,11 @@ import {
   resolveSettings,
   scheduledMinutes,
   summarize,
+  weekEndOf,
   weekStartOf,
   weekdayOf,
+  weeklyReadRange,
+  weeklyTable,
   type AttendanceSettings,
   type DayInput,
   type EmployeeCalcInput,
@@ -528,5 +531,58 @@ describe("연차 잔여와 귀속", () => {
     const dates = leaveWorkDates({ startOn: "2026-12-01", endOn: "2026-12-04" }, [TERM], new Set(), { resignedOn: "2026-12-02" });
     const b = computeLeaveBalance([g2026], dates.map((date) => ({ date, days: 1 })), "2026-12-10");
     expect(b).toMatchObject({ used: 2, remaining: 13 });
+  });
+});
+
+describe("주별 근로시간 표(시급제 직원의 주휴 판단 자료)", () => {
+  const input = (punches: PunchSpec[], extra: Partial<EmployeeCalcInput> = {}): EmployeeCalcInput => ({ hiredOn: null, resignedOn: null, terms: [TERM], punches, leaves: [], holidays: [], settings: SETTINGS, today: "2026-12-31", nowMin: hm(12), ...extra });
+  const table = (punches: PunchSpec[], month: string, extra: Partial<EmployeeCalcInput> = {}) => {
+    const range = weeklyReadRange(month);
+    const calc = input(punches, extra);
+    return weeklyTable(judgeRange(calc, range.from, range.to), calc.terms, month, calc.today);
+  };
+
+  it("읽는 범위는 1일이 속한 주의 월요일부터 말일이 속한 주의 일요일까지다", () => {
+    // 2026-11-01 = 일, 11-30 = 월
+    expect(weeklyReadRange("2026-11")).toEqual({ from: "2026-10-26", to: "2026-12-06" });
+    expect(weekEndOf("2026-11-30")).toBe("2026-12-06");
+    expect(weeklyReadRange("2027-02")).toEqual({ from: "2027-02-01", to: "2027-02-28" });
+  });
+
+  it("달을 넘는 주는 주휴일이 속한 달에 한 번만 실리고, 앞 달의 날까지 함께 센다", () => {
+    const punches = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].map((d) => punch(d, hm(9), hm(18)));
+    const november = table(punches, "2026-11");
+    const december = table(punches, "2026-12");
+    // 11/30(월) 주의 주휴일은 12/6 → 12월 표에만 있다
+    expect(november.map((w) => w.restDate)).toEqual(["2026-11-01", "2026-11-08", "2026-11-15", "2026-11-22", "2026-11-29"]);
+    expect(december.map((w) => w.restDate)).toEqual(["2026-12-06", "2026-12-13", "2026-12-20", "2026-12-27"]);
+    expect(december[0]).toEqual({ weekStart: "2026-11-30", weekEnd: "2026-12-06", restDate: "2026-12-06", scheduledDays: 5, workDays: 5, worked: 2400, absentDays: 0, unpaidLeaveDays: 0, paidLeaveDays: 0, missingOutCount: 0, perfect: true });
+    // 11월 첫 줄은 10/26 주(주휴일 11/1): 기록이 없어 5일 결근
+    expect(november[0]).toMatchObject({ weekStart: "2026-10-26", scheduledDays: 5, workDays: 0, absentDays: 5, perfect: false });
+  });
+
+  it("정각이 아닌 기록: 실근로 분을 그대로 더한다(반올림하지 않는다)", () => {
+    // 월 09:07~17:53(휴게 60분 → 466분), 화 08:58~18:11(찍힌 대로 인정하는 설정 → 493분), 수~금 정시
+    const rows = table([punch("2026-12-07", hm(9, 7), hm(17, 53)), punch("2026-12-08", hm(8, 58), hm(18, 11)), ...["2026-12-09", "2026-12-10", "2026-12-11"].map((d) => punch(d, hm(9), hm(18)))], "2026-12");
+    const week = rows.find((w) => w.weekStart === "2026-12-07")!;
+    expect(week).toMatchObject({ workDays: 5, worked: 466 + 493 + 480 * 3, absentDays: 0, perfect: true });
+  });
+
+  it("개근 판정: 결근·무급휴가가 있으면 아니고, 유급휴가·회사 휴일은 개근을 깨지 않으며, 퇴근 누락·아직 오지 않은 날이 있으면 보류한다", () => {
+    const four = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"].map((d) => punch(d, hm(9), hm(18)));
+    const weekOf = (rows: ReturnType<typeof table>) => rows.find((w) => w.weekStart === "2026-12-07")!;
+    expect(weekOf(table(four, "2026-12"))).toMatchObject({ workDays: 4, absentDays: 1, perfect: false });
+    const leave = (type: "annual" | "unpaid") => ({ leaves: [{ startOn: "2026-12-11", endOn: "2026-12-11", unit: "full" as const, type }] });
+    expect(weekOf(table(four, "2026-12", leave("annual")))).toMatchObject({ workDays: 4, paidLeaveDays: 1, absentDays: 0, perfect: true });
+    expect(weekOf(table(four, "2026-12", leave("unpaid")))).toMatchObject({ unpaidLeaveDays: 1, perfect: false });
+    expect(weekOf(table(four, "2026-12", { holidays: [{ date: "2026-12-11", isPaid: true }] }))).toMatchObject({ scheduledDays: 4, workDays: 4, perfect: true });
+    expect(weekOf(table([...four, punch("2026-12-11", hm(9), null)], "2026-12"))).toMatchObject({ missingOutCount: 1, perfect: null });
+    // 오늘이 수요일이면 목·금은 아직 오지 않았다
+    expect(weekOf(table(four.slice(0, 2), "2026-12", { today: "2026-12-09", nowMin: hm(8) }))).toMatchObject({ workDays: 2, perfect: null });
+  });
+
+  it("근무 형태가 없는 주는 표에 없다", () => {
+    const rows = table([], "2026-12", { terms: [{ ...TERM, effectiveFrom: "2026-12-14" }] });
+    expect(rows.map((w) => w.weekStart)).toEqual(["2026-12-14", "2026-12-21"]);
   });
 });

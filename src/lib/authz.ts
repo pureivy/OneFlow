@@ -84,6 +84,10 @@ export type Action =
   | "attendance.team" // 부서 근태 조회, 휴가 등록·승인·반려. 부서장은 자기 부서만(canForDepartment)
   | "hr.manage" // 전 직원 근태 조회·정정, 근무 형태, 회사 휴일, 연차 부여, 휴가 등록, 월 근태 집계표·CSV(관리 부서장·직원)
   | "hr.settings" // 근태 설정 편집(시간 집계를 바꾸는 값이라 관리 부서장만. 직원 제외)
+  // M14 급여 기록
+  // /payroll 진입과 "내 명세"(사무 전원). **급여 금액을 보는 권한이 아니다** — 급여대장·입력·확정은 이 표의 파생 규칙이 아니라
+  // 명시적 지정(대표 + 대표가 지정한 담당자. modules/hr/payroll-access.ts 의 canPayroll)으로 가른다. is_admin 은 그 지정을 통과하지 못한다.
+  | "payroll.view"
   // 현장 패드
   | "floor.use";
 
@@ -159,6 +163,8 @@ export const PERMISSIONS: Record<Action, Rule> = {
   "attendance.team": { roles: LEADERS },
   "hr.manage": { roles: OFFICE, functions: ["admin"] },
   "hr.settings": { roles: LEADERS, functions: ["admin"] },
+
+  "payroll.view": { roles: OFFICE },
 
   "floor.use": { roles: ["floor"], exact: true },
 };

@@ -26,7 +26,8 @@ function exportedTxFunctions(source: string): { name: string; body: string }[] {
 }
 
 describe("근태 마감 훅(assertAttendanceOpen)", () => {
-  const files = readdirSync(DIR).filter((f) => f.endsWith("-service.ts"));
+  // 급여 쓰기(`payroll-service.ts`)는 근태 쓰기가 아니다 — 확정·해제가 같은 키의 exclusive 잠금을 잡는 쪽이다
+  const files = readdirSync(DIR).filter((f) => f.endsWith("-service.ts") && !f.startsWith("payroll-"));
 
   it("검사기가 호출 유무를 가른다", () => {
     const sample = `export async function a(tx: Tx, x: number) {\n  await assertAttendanceOpen(tx, [x]);\n}\n\nexport async function b(tx: Tx) {\n  return 1;\n}\n`;
@@ -51,6 +52,21 @@ describe("근태 마감 훅(assertAttendanceOpen)", () => {
     }
     expect(missing).toEqual([]);
     expect(count).toBe(15);
+  });
+
+  it("급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다", () => {
+    // 마감 해제는 exclusive 잠금을 쥔 채 명세 줄을 복사하고(직원 행에 FOR KEY SHARE), 직원 행을 쥔 근태 쓰기가 뒤늦게
+    // shared 잠금을 기다리면 교착한다. 그래서 모든 쓰기 함수에서 assertAttendanceOpen 이 행 잠금보다 앞에 있어야 한다.
+    const late: string[] = [];
+    for (const file of files) {
+      for (const fn of exportedTxFunctions(readFileSync(path.join(DIR, file), "utf8"))) {
+        if (READ_ONLY.has(fn.name)) continue;
+        const first = fn.body.indexOf("await assertAttendanceOpen(tx, ");
+        const locks = [/\.for\("update"\)/, /lockEmployee\(/, /lockTarget\(/, /lockLeave\(/].map((p) => fn.body.search(p)).filter((i) => i >= 0);
+        if (locks.length > 0 && first > Math.min(...locks)) late.push(`${file}:${fn.name}`);
+      }
+    }
+    expect(late).toEqual([]);
   });
 
   it("hr 테이블에 쓰는 코드는 service 파일에만 있다", () => {

@@ -580,6 +580,84 @@ export function summarize(days: readonly DayResult[]): PeriodSummary {
   return s;
 }
 
+// ── 주별 근로시간 표(M14 — 시급제 직원의 주휴 판단 자료) ─────────────────────
+/**
+ * 한 주(월~일)의 근로 요약. **판단·금액은 하지 않는다** — 세무사·노무사가 주휴수당을 판단할 때 보는 자료다.
+ * - 주는 **주휴일이 속한 달**에 싣는다(달을 넘는 주는 주휴일이 있는 쪽 달의 표에만 나온다).
+ * - perfect(소정근로일 개근) = 그 주의 소정근로일에 결근·무급휴가가 없다. 아직 끝나지 않은 주(오늘 뒤의 소정근로일이 남았거나
+ *   오늘 미출근·근무 중)와 퇴근 누락이 있는 주는 null(판정 보류 — 정정 뒤 다시 본다). 소정근로일이 하나도 없는 주도 null.
+ */
+export type WeekRow = {
+  weekStart: string;
+  weekEnd: string;
+  /** 주휴일 날짜 */
+  restDate: string;
+  /** 그 주의 소정근로일 수(회사 휴일 제외, 휴가일 포함) */
+  scheduledDays: number;
+  /** 근로일수 = 퇴근까지 찍힌 기록이 있는 날 */
+  workDays: number;
+  /** 실근로(분) */
+  worked: number;
+  absentDays: number;
+  unpaidLeaveDays: number;
+  paidLeaveDays: number;
+  missingOutCount: number;
+  perfect: boolean | null;
+};
+
+/** 그 날짜가 속한 주(월~일)의 일요일 */
+export function weekEndOf(date: string): string {
+  return shiftDate(weekStartOf(date), 6);
+}
+
+/** 주별 표를 만들 때 읽어야 하는 날짜 범위: 그 달 1일이 속한 주의 월요일 ~ 말일이 속한 주의 일요일 */
+export function weeklyReadRange(month: string): { from: string; to: string } {
+  const { from, to } = monthRange(month);
+  return { from: weekStartOf(from), to: weekEndOf(to) };
+}
+
+/**
+ * 일별 판정(날짜 오름차순, `weeklyReadRange`의 범위) → 그 달의 주별 표.
+ * `days`는 월 집계와 같은 `judgeRange` 결과여야 한다(같은 실근로 분을 주 단위로 다시 묶을 뿐이다).
+ */
+export function weeklyTable(days: readonly DayResult[], terms: readonly WorkTermSpec[], month: string, today: string): WeekRow[] {
+  const { from, to } = monthRange(month);
+  const byWeek = new Map<string, DayResult[]>();
+  for (const day of days) {
+    const start = weekStartOf(day.date);
+    const list = byWeek.get(start);
+    if (list) list.push(day);
+    else byWeek.set(start, [day]);
+  }
+  const out: WeekRow[] = [];
+  for (const [weekStart, list] of [...byWeek.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    const dates = eachDate(weekStart, shiftDate(weekStart, 6));
+    // 주휴일: 그 날의 근무 형태가 주휴일로 정한 요일인 날(주 중간에 근무 형태가 바뀌어 없으면 그 주에 근무 형태가 있는 마지막 날의 것)
+    let restDate = dates.find((d) => termOn(terms, d)?.weeklyRestWeekday === weekdayOf(d)) ?? null;
+    if (restDate === null) {
+      const last = [...dates].reverse().map((d) => termOn(terms, d)).find((t) => t !== null);
+      if (!last) continue; // 그 주에 근무 형태가 없다(근태 대상이 아닌 주)
+      restDate = dates.find((d) => weekdayOf(d) === last.weeklyRestWeekday) as string;
+    }
+    if (restDate < from || restDate > to) continue;
+    const row: WeekRow = { weekStart, weekEnd: shiftDate(weekStart, 6), restDate, scheduledDays: 0, workDays: 0, worked: 0, absentDays: 0, unpaidLeaveDays: 0, paidLeaveDays: 0, missingOutCount: 0, perfect: null };
+    let pending = list.length < 7;
+    for (const day of list) {
+      if (day.scheduledMin > 0) row.scheduledDays += 1;
+      if (day.hasClosedPunch) row.workDays += 1;
+      row.worked += day.minutes.worked;
+      if (day.flags.absent) row.absentDays += 1;
+      row.unpaidLeaveDays += day.unpaidLeaveDays;
+      row.paidLeaveDays += day.paidLeaveDays;
+      if (day.flags.missingOut) row.missingOutCount += 1;
+      if (day.status === "upcoming" || day.status === "not_in" || day.status === "working" || day.status === "missing_out" || (day.date > today && day.scheduledMin > 0)) pending = true;
+    }
+    row.perfect = pending || row.scheduledDays === 0 ? null : row.absentDays === 0 && row.unpaidLeaveDays === 0;
+    out.push(row);
+  }
+  return out;
+}
+
 // ── 휴가 일수 ───────────────────────────────────────────────────────────────
 /**
  * 휴가 기간 안의 그 직원 소정근로일(회사 휴일 제외). 재직 기간 밖(입사 전·퇴사일 뒤)의 날은 뺀다.

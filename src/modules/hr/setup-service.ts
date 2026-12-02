@@ -43,7 +43,7 @@ function assertTermShape(input: WorkTermSaveInput): void {
 export async function saveWorkTerm(tx: Tx, args: { actor: Actor; input: WorkTermSaveInput; now: Date }): Promise<{ id: number; created: boolean }> {
   const { actor, input, now } = args;
   assertTermShape(input);
-  await assertAttendanceOpen(tx, [input.effectiveFrom]);
+  await assertAttendanceOpen(tx, [input.effectiveFrom], "from");
   const [target] = await tx.select({ id: employee.id }).from(employee).where(eq(employee.id, input.employeeId)).for("update").limit(1);
   if (!target) throw new UserError("직원을 찾을 수 없습니다.");
   // 일 소정근로가 1일 법정 근로시간(설정)을 넘으면 분류(소정 이내 = 정규)와 부족 시간의 기준이 서로 어긋난다 — 등록하지 않는다.
@@ -80,10 +80,11 @@ export async function saveWorkTerm(tx: Tx, args: { actor: Actor; input: WorkTerm
 export async function deleteWorkTerm(tx: Tx, args: { actor: Actor; id: number }): Promise<void> {
   const [peek] = await tx.select({ employeeId: workTerm.employeeId }).from(workTerm).where(eq(workTerm.id, args.id)).limit(1);
   if (!peek) throw new UserError("근무 형태를 찾을 수 없습니다. 화면을 새로 고쳐 주세요.");
+  await assertAttendanceOpen(tx, []); // 급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다
   await tx.select({ id: employee.id }).from(employee).where(eq(employee.id, peek.employeeId)).for("update");
   const [before] = await tx.select().from(workTerm).where(eq(workTerm.id, args.id)).for("update").limit(1);
   if (!before) throw new UserError("근무 형태를 찾을 수 없습니다. 화면을 새로 고쳐 주세요.");
-  await assertAttendanceOpen(tx, [before.effectiveFrom]);
+  await assertAttendanceOpen(tx, [before.effectiveFrom], "from");
   const earlier = await tx.select({ id: workTerm.id }).from(workTerm).where(and(eq(workTerm.employeeId, before.employeeId), lt(workTerm.effectiveFrom, before.effectiveFrom))).limit(1);
   if (earlier.length === 0) {
     const [next] = await tx.select({ from: workTerm.effectiveFrom }).from(workTerm).where(and(eq(workTerm.employeeId, before.employeeId), gt(workTerm.effectiveFrom, before.effectiveFrom))).orderBy(asc(workTerm.effectiveFrom)).limit(1);
@@ -120,6 +121,7 @@ export async function saveCompanyHoliday(tx: Tx, args: { actor: Actor; input: Ho
 }
 
 export async function deleteCompanyHoliday(tx: Tx, args: { actor: Actor; id: number }): Promise<void> {
+  await assertAttendanceOpen(tx, []); // 급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다
   const [before] = await tx.select().from(companyHoliday).where(eq(companyHoliday.id, args.id)).for("update").limit(1);
   if (!before) throw new UserError("회사 휴일을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.");
   await assertAttendanceOpen(tx, [before.holidayOn]);
@@ -166,7 +168,16 @@ export async function saveAttendanceSettings(tx: Tx, args: { actor: Actor; input
   assertLegal("법정 일 근로시간", input.dailyStatutory);
   assertLegal("법정 주 근로시간", input.weeklyStatutory);
   assertLegal("야간 시간대", input.nightWindow);
-  await assertAttendanceOpen(tx, [input.startOn]);
+  // 급여 마감 잠금(shared)을 먼저 잡고, 기록 시작일이 바뀌면 **옛 값과 새 값 사이의 모든 달**을 본다
+  // (시작일을 옮기면 그 사이 날들의 판정이 통째로 바뀐다 — 범위 밖이 되거나 결근이 된다).
+  // 시작일이 처음 정해지거나 지워지면 그 날부터 뒤의 모든 날이 바뀌므로 "from"으로 본다.
+  await assertAttendanceOpen(tx, []);
+  const [startRow] = await tx.select({ value: appSetting.value }).from(appSetting).where(eq(appSetting.key, ATTENDANCE_KEYS.startOn)).limit(1);
+  const oldStartOn = typeof startRow?.value === "string" ? startRow.value : null;
+  if (oldStartOn !== input.startOn) {
+    if (oldStartOn !== null && input.startOn !== null) await assertAttendanceOpen(tx, [oldStartOn, input.startOn], "range");
+    else await assertAttendanceOpen(tx, [oldStartOn ?? input.startOn], "from");
+  }
   const next: Record<string, unknown> = {
     [ATTENDANCE_KEYS.startOn]: input.startOn,
     [ATTENDANCE_KEYS.dailyStatutory]: input.dailyStatutory && { value: input.dailyStatutory.value, source: input.dailyStatutory.source.trim(), baseYear: input.dailyStatutory.baseYear },

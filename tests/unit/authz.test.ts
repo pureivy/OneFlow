@@ -326,6 +326,20 @@ describe("can", () => {
     expect(canForDepartment({ ...user("ceo", null), departmentId: null }, "attendance.team", 10)).toBe(true);
   });
 
+  it("M14 급여: payroll.view 는 진입 권한일 뿐이다(사무 전원, 현장 단말 불가). 금액 권한은 이 표에 없다", () => {
+    for (const fn of [...FUNCTIONS, null]) {
+      for (const role of ["manager", "staff"] as const) {
+        expect(can(user(role, fn), "payroll.view"), `${role}/${fn}`).toBe(true);
+      }
+    }
+    expect(can(ceo, "payroll.view")).toBe(true);
+    expect(can(user("staff", "other", true), "payroll.view")).toBe(true);
+    expect(can(floor, "payroll.view")).toBe(false);
+    // 급여대장·입력·확정·담당자 지정은 PERMISSIONS 의 규칙으로 만들지 않는다(대표 + 지정 담당자 — canPayroll).
+    // 규칙으로 두면 대표·시스템 관리자가 자동으로 통과하는데, 시스템 관리자는 급여 금액을 보면 안 된다.
+    expect(Object.keys(PERMISSIONS).filter((name) => name.startsWith("payroll."))).toEqual(["payroll.view"]);
+  });
+
   it("부서 단위 권한(canForDepartment): 부서장은 자기 부서만, 대표·시스템 관리자는 모든 부서", () => {
     const scoped = (role: Role, fn: DepartmentFunction | null, departmentId: number | null, isAdmin = false) => ({
       ...user(role, fn, isAdmin),

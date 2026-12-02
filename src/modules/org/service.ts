@@ -7,6 +7,7 @@ import { ForbiddenError } from "@/lib/authz";
 import type { Tx } from "@/lib/db";
 import { UserError } from "@/lib/errors";
 import { PASSWORD_MIN_LENGTH } from "@/modules/auth/validators";
+import { afterPasswordResetByOther, holdSlipViewForForeignCredential } from "@/modules/hr/payroll-officers";
 import type { AccountRole, DepartmentInput, EmployeeInput, UpdateAccountInput } from "./validators";
 
 /**
@@ -223,6 +224,7 @@ export async function resignEmployee(
   if (account && !canManageUsers) {
     throw new ForbiddenError("로그인 계정이 있는 직원의 퇴사 처리는 대표 또는 시스템 관리자만 할 수 있습니다.");
   }
+  if (account?.role === "ceo") await assertCanGrantCeo(tx, actor, CEO_ACCOUNT_MESSAGE);
   if (account && holdsUserManage(account)) await assertAnotherUserManagerRemains(tx, account.id);
 
   // 직무를 잠그기 전에 읽은 목록이라, 그 사이 다른 직무에 배정되거나 후임으로 적혔을 수 있다.
@@ -332,6 +334,24 @@ export function generateInitialPassword(length = 12): string {
   return out;
 }
 
+export const CEO_GRANT_MESSAGE = "대표 역할은 대표만 부여할 수 있습니다.";
+export const CEO_ACCOUNT_MESSAGE = "대표 계정의 역할·사용 여부 변경과 퇴사 처리는 대표만 할 수 있습니다.";
+export const CEO_INACTIVE_RESET_MESSAGE = "사용 중지된 대표 계정의 비밀번호는 대표만 재설정할 수 있습니다.";
+
+/**
+ * 대표 역할의 부여(계정 발급·역할 변경)는 대표만 한다(M14). 대표는 급여를 보므로, 시스템 관리자가 다른 계정을 대표로 올려
+ * 급여를 보는 길을 막는다. 행위자의 역할은 인자를 믿지 않고 DB 에서 읽는다(`position-service`의 부서장 역할 변경도 이 길을 탄다).
+ *
+ * 같은 이유로 **대표 계정을 바꾸는 일**(역할 강등·사용 중지·다시 사용·퇴사 처리)과 **사용 중지된 대표 계정의 비밀번호 재설정**도
+ * 대표만 한다. 시스템 관리자가 대표 계정을 잠깐 끄고(알림을 받을 사용 중인 대표가 없어진다) 재설정한 뒤 다시 켜서 대표로 로그인하는
+ * 길, 대표를 강등해 대표가 한 명도 없게 만드는 길을 막는다. 사용 중인 대표 계정의 재설정은 막지 않는다(대표가 잠겼을 때의
+ * 유일한 복구 길 — 대신 대표 계정들과 그 계정에 알림이 간다).
+ */
+async function assertCanGrantCeo(tx: Tx, actor: Actor, message: string = CEO_GRANT_MESSAGE): Promise<void> {
+  const [row] = await tx.select({ role: appUser.role, isActive: appUser.isActive }).from(appUser).where(eq(appUser.id, actor.id)).limit(1);
+  if (!row || row.role !== "ceo" || !row.isActive) throw new ForbiddenError(message);
+}
+
 function assertPasswordLength(password: string): void {
   if (password.length < PASSWORD_MIN_LENGTH) throw new UserError(`비밀번호는 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.`);
 }
@@ -340,9 +360,10 @@ function assertPasswordLength(password: string): void {
 export async function issueAccount(
   tx: Tx,
   args: { actor: Actor; employeeId: number; role: AccountRole; isAdmin: boolean; password: string; now: Date },
-): Promise<{ userId: number; loginId: string }> {
+): Promise<{ userId: number; loginId: string; slipViewHeld: boolean }> {
   const { actor, employeeId, role, isAdmin, password, now } = args;
   assertPasswordLength(password);
+  if (role === "ceo") await assertCanGrantCeo(tx, actor);
   const [target] = await tx
     .select({ id: employee.id, employeeNo: employee.employeeNo, status: employee.status })
     .from(employee)
@@ -372,7 +393,9 @@ export async function issueAccount(
     })
     .returning(ACCOUNT_COLUMNS);
   await writeAudit(tx, { actor, action: "create", entityTable: "app_user", entityId: created.id, after: created });
-  return { userId: created.id, loginId: created.loginId };
+  // 급여(M14): 첫 비밀번호를 발급한 사람이 안다. 대표가 발급한 것이 아니면 이 계정의 "내 명세" 열람을 대표가 허용할 때까지 보류한다
+  const { held } = await holdSlipViewForForeignCredential(tx, { actor, target: created, cause: "issue", now });
+  return { userId: created.id, loginId: created.loginId, slipViewHeld: held };
 }
 
 /** 계정의 역할·관리자 여부·사용 여부 변경. 바뀌면 그 계정의 세션을 모두 지운다. */
@@ -385,6 +408,8 @@ export async function updateAccount(tx: Tx, args: { actor: Actor; input: UpdateA
   const changed = before.role !== input.role || before.isAdmin !== input.isAdmin || before.isActive !== input.isActive;
   if (!changed) return;
   if (before.id === actor.id) throw new UserError("본인 계정의 역할과 사용 여부는 바꿀 수 없습니다.");
+  if (input.role === "ceo" && before.role !== "ceo") await assertCanGrantCeo(tx, actor);
+  if (before.role === "ceo") await assertCanGrantCeo(tx, actor, CEO_ACCOUNT_MESSAGE);
   if (holdsUserManage(before) && !holdsUserManage(input)) await assertAnotherUserManagerRemains(tx, before.id);
   if (input.isActive && !before.isActive) {
     const [owner] = await tx.select({ status: employee.status }).from(employee).where(eq(employee.id, before.employeeId)).limit(1);
@@ -410,13 +435,14 @@ export async function updateAccount(tx: Tx, args: { actor: Actor; input: UpdateA
 export async function resetPassword(
   tx: Tx,
   args: { actor: Actor; userId: number; password: string; now: Date },
-): Promise<{ loginId: string }> {
+): Promise<{ loginId: string; payrollOfficerRevoked: boolean; slipViewHeld: boolean }> {
   const { actor, userId, password, now } = args;
   assertPasswordLength(password);
   const [target] = await tx.select(ACCOUNT_COLUMNS).from(appUser).where(eq(appUser.id, userId)).for("update").limit(1);
   if (!target) throw new UserError("계정을 찾을 수 없습니다.");
   if (target.role === "floor" || target.employeeId === null) throw new UserError("현장 단말 계정은 여기서 바꿀 수 없습니다.");
   if (target.id === actor.id) throw new UserError("본인 비밀번호는 설정 화면에서 바꿔 주세요.");
+  if (target.role === "ceo" && !target.isActive) await assertCanGrantCeo(tx, actor, CEO_INACTIVE_RESET_MESSAGE);
   await tx
     .update(appUser)
     .set({
@@ -436,5 +462,7 @@ export async function resetPassword(
     before: target,
     after: { ...target, mustChangePassword: true },
   });
-  return { loginId: target.loginId };
+  // 급여(M14): 담당자 계정이면 지정을 풀고, 대표 계정이면 대표에게 알린다(임시 비밀번호를 아는 사람이 급여를 보는 길)
+  const { revoked, held } = await afterPasswordResetByOther(tx, { actor, target, now });
+  return { loginId: target.loginId, payrollOfficerRevoked: revoked, slipViewHeld: held };
 }

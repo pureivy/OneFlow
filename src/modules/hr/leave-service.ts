@@ -150,7 +150,7 @@ export async function requestLeave(tx: Tx, args: { actor: LeaveActor; input: Lea
   const { actor, input, today, now } = args;
   if (actor.employeeId === null) throw new UserError("직원 정보가 없는 계정은 휴가를 신청할 수 없습니다.");
   assertPeriod(input);
-  await assertAttendanceOpen(tx, [input.startOn, input.endOn]);
+  await assertAttendanceOpen(tx, [input.startOn, input.endOn], "range");
   const target = await lockTarget(tx, actor.employeeId);
   const terms = await loadTerms(tx, target.id);
   const { dates, days } = await resolveWorkDates(tx, target, input, terms);
@@ -172,7 +172,7 @@ export async function requestLeave(tx: Tx, args: { actor: LeaveActor; input: Lea
 export async function registerLeave(tx: Tx, args: { actor: LeaveActor; input: LeaveInput & { employeeId: number }; today: string; now: Date }): Promise<{ id: number; days: number }> {
   const { actor, input, today, now } = args;
   assertPeriod(input);
-  await assertAttendanceOpen(tx, [input.startOn, input.endOn]);
+  await assertAttendanceOpen(tx, [input.startOn, input.endOn], "range");
   const target = await lockTarget(tx, input.employeeId);
   const hrTarget = { employeeId: target.id, departmentId: target.departmentId };
   if (blockedAsSelf(actor, hrTarget)) throw new ForbiddenError(SELF_LEAVE_MESSAGE);
@@ -220,12 +220,13 @@ async function lockLeave(tx: Tx, id: number): Promise<{ row: LeaveRow; target: T
 /** 승인·반려. 승인 때 일수를 다시 계산해 얼리고, 기간 겹침과 연차 잔여를 다시 본다. 반려는 사유 필수. */
 export async function decideLeave(tx: Tx, args: { actor: LeaveActor; id: number; decision: "approve" | "reject"; note: string | null; today: string; now: Date }): Promise<{ status: "approved" | "rejected"; days: number }> {
   const { actor, id, decision, note, today, now } = args;
+  await assertAttendanceOpen(tx, []); // 급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다
   const { row, target } = await lockLeave(tx, id);
   const hrTarget = { employeeId: target.id, departmentId: target.departmentId };
   if (blockedAsSelf(actor, hrTarget)) throw new ForbiddenError(SELF_LEAVE_MESSAGE);
   if (!canDecideLeave(actor, hrTarget)) throw new ForbiddenError("이 휴가를 승인·반려할 권한이 없습니다(부서장은 자기 부서만).");
   if (row.status !== "requested") throw new UserError("이미 처리된 휴가입니다. 화면을 새로 고쳐 주세요.");
-  await assertAttendanceOpen(tx, [row.startOn, row.endOn]);
+  await assertAttendanceOpen(tx, [row.startOn, row.endOn], "range");
 
   let days = Number(row.days);
   if (decision === "reject") {
@@ -252,6 +253,7 @@ export async function decideLeave(tx: Tx, args: { actor: LeaveActor; id: number;
  */
 export async function cancelLeave(tx: Tx, args: { actor: LeaveActor; id: number; now: Date }): Promise<void> {
   const { actor, id, now } = args;
+  await assertAttendanceOpen(tx, []); // 급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다
   const { row, target } = await lockLeave(tx, id);
   const hrTarget = { employeeId: target.id, departmentId: target.departmentId };
   if (row.status === "requested") {
@@ -261,7 +263,7 @@ export async function cancelLeave(tx: Tx, args: { actor: LeaveActor; id: number;
   } else {
     throw new UserError("이미 처리된 휴가입니다. 화면을 새로 고쳐 주세요.");
   }
-  await assertAttendanceOpen(tx, [row.startOn, row.endOn]);
+  await assertAttendanceOpen(tx, [row.startOn, row.endOn], "range");
   const [after] = await tx.update(leaveRequest).set({ status: "cancelled", updatedAt: now }).where(eq(leaveRequest.id, id)).returning();
   await writeAudit(tx, { actor, action: "status", entityTable: "leave_request", entityId: id, before: row, after });
   if (row.status === "approved" && actor.employeeId !== target.id) {
@@ -301,6 +303,7 @@ export async function deleteLeaveGrant(tx: Tx, args: { actor: LeaveActor; id: nu
   const [peek] = await tx.select({ employeeId: leaveGrant.employeeId }).from(leaveGrant).where(eq(leaveGrant.id, id)).limit(1);
   if (!peek) throw new UserError("부여 기록을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.");
   if (blockedAsSelf(actor, { employeeId: peek.employeeId })) throw new ForbiddenError(SELF_GRANT_MESSAGE);
+  await assertAttendanceOpen(tx, []); // 급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다
   await lockTarget(tx, peek.employeeId);
   const [before] = await tx.select().from(leaveGrant).where(eq(leaveGrant.id, id)).for("update").limit(1);
   if (!before) throw new UserError("부여 기록을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.");

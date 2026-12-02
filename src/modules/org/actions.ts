@@ -110,6 +110,9 @@ export async function setEmployeePinAction(_prev: ActionResult | null, formData:
   });
 }
 
+/** 대표가 아닌 사람이 계정의 비밀번호를 정했을 때 덧붙이는 안내(급여 M14 — `payroll-officers.ts`의 명세 열람 보류) */
+const SLIP_HELD_NOTE = "이 계정은 대표가 급여 › 담당자에서 허용할 때까지 급여명세서를 볼 수 없습니다(대표에게 알림이 갔습니다).";
+
 export async function issueAccountAction(
   _prev: ActionResult<IssuedPassword> | null,
   formData: FormData,
@@ -119,9 +122,9 @@ export async function issueAccountAction(
     const input = issueAccountSchema.parse(formToObject(formData));
     const at = await now();
     const initialPassword = generateInitialPassword();
-    const { loginId } = await withTx((tx) => issueAccount(tx, { actor: user, ...input, password: initialPassword, now: at }));
+    const { loginId, slipViewHeld } = await withTx((tx) => issueAccount(tx, { actor: user, ...input, password: initialPassword, now: at }));
     revalidatePath("/master");
-    return { ok: true, message: "계정을 발급했습니다.", data: { loginId, initialPassword } };
+    return { ok: true, message: slipViewHeld ? `계정을 발급했습니다. ${SLIP_HELD_NOTE}` : "계정을 발급했습니다.", data: { loginId, initialPassword } };
   });
 }
 
@@ -145,8 +148,10 @@ export async function resetPasswordAction(
     const input = resetPasswordSchema.parse(formToObject(formData));
     const at = await now();
     const initialPassword = generateInitialPassword();
-    const { loginId } = await withTx((tx) => resetPassword(tx, { actor: user, userId: input.userId, password: initialPassword, now: at }));
+    const { loginId, payrollOfficerRevoked, slipViewHeld } = await withTx((tx) => resetPassword(tx, { actor: user, userId: input.userId, password: initialPassword, now: at }));
     revalidatePath("/master");
-    return { ok: true, message: "비밀번호를 재설정했습니다.", data: { loginId, initialPassword } };
+    if (payrollOfficerRevoked || slipViewHeld) revalidatePath("/payroll");
+    const notes = [...(payrollOfficerRevoked ? ["이 계정의 급여 담당자 지정이 해제되었습니다(대표가 다시 지정합니다)."] : []), ...(slipViewHeld ? [SLIP_HELD_NOTE] : [])];
+    return { ok: true, message: ["비밀번호를 재설정했습니다.", ...notes].join(" "), data: { loginId, initialPassword } };
   });
 }

@@ -5,6 +5,7 @@ import { seedDemoFinance } from "./demo-finance";
 import { seedDemoHr } from "./demo-hr";
 import { seedDemoHistory } from "./demo-history";
 import { seedDemoOrders } from "./demo-orders";
+import { seedDemoPayroll } from "./demo-payroll";
 import { seedDemoWork } from "./demo-work";
 
 /**
@@ -31,6 +32,8 @@ export const DEMO_STEPS: DemoStep[] = [
   { name: "M10 입금·지급·구매발주", run: seedDemoFinance, history: true },
   // ── M13 근태·휴가: [샘플] 근태 설정·근무 형태·최근 출퇴근·휴가(현황판·/today·/floor 에 근태 카드가 생기므로 E2E 에서 뺀다) ──
   { name: "M13 근태·휴가", run: seedDemoHr, history: true },
+  // ── M14 급여: 대표가 관리팀장을 급여 담당자로 지정, [샘플] 지난달 급여 확정(금액이 화면에 생기고 지난달 근태가 잠기므로 E2E 에서 뺀다) ──
+  { name: "M14 급여", run: seedDemoPayroll, history: true },
 ];
 
 /**

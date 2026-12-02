@@ -68,18 +68,36 @@ export function summaryToCsv(summary: MonthlySummary): string {
   return toCsv(SUMMARY_CSV_HEADER, rows);
 }
 
+/** 주별 근로시간 표(M14 — 시급제 직원의 주휴 판단 자료. 판단·금액 없음). 직원 × 그 달에 주휴일이 든 주(월~일) */
+export const WEEKLY_CSV_HEADER = ["사번", "이름", "부서", "주 시작(월)", "주 끝(일)", "주휴일", "소정근로일(일)", "근로일수", "실근로(분)", "실근로(시간:분)", "결근(일)", "무급휴가(일)", "유급휴가(일)", "퇴근 누락(건)", "소정근로일 개근"] as const;
+
+export function perfectLabel(perfect: boolean | null): string {
+  return perfect === null ? "판정 보류" : perfect ? "개근" : "개근 아님";
+}
+
+export function weeklyToCsv(summary: MonthlySummary): string {
+  const rows = (summary.weekly ?? []).flatMap((r) =>
+    r.weeks.map((w): CsvCell[] => [r.employee.employeeNo, r.employee.name, r.employee.departmentName ?? "", w.weekStart, w.weekEnd, w.restDate, w.scheduledDays, w.workDays, w.worked, formatHourMinute(w.worked), w.absentDays, w.unpaidLeaveDays, w.paidLeaveDays, w.missingOutCount, perfectLabel(w.perfect)]),
+  );
+  return toCsv(WEEKLY_CSV_HEADER, rows);
+}
+
 export function canExportAttendance(user: (AuthUser & { mustChangePassword?: boolean }) | null | undefined): boolean {
   return !!user && user.role !== "floor" && !user.mustChangePassword && can(user, "hr.manage");
 }
 
 export type AttendanceExportResponse = { status: 401 | 403 | 400 } | { status: 409; /** 빠진 근태 설정의 화면 이름 */ missing: string[] } | { status: 200; csv: string; asciiName: string; fileName: string; rowCount: number };
 
-export async function runAttendanceExport(user: (AuthUser & { mustChangePassword?: boolean }) | null, month: string | null, clock: HrClock, db: DbOrTx = getDb()): Promise<AttendanceExportResponse> {
+export async function runAttendanceExport(user: (AuthUser & { mustChangePassword?: boolean }) | null, month: string | null, clock: HrClock, db: DbOrTx = getDb(), table: "summary" | "weekly" = "summary"): Promise<AttendanceExportResponse> {
   if (!user) return { status: 401 };
   if (!canExportAttendance(user)) return { status: 403 };
   const target = month ?? clock.today.slice(0, 7);
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(target)) return { status: 400 };
   const summary = await getMonthlySummary(target, clock, { kind: "all" }, db);
   if (summary.rows === null) return { status: 409, missing: summary.missingSettings };
+  if (table === "weekly") {
+    const csv = weeklyToCsv(summary);
+    return { status: 200, csv, asciiName: `oneflow-attendance-weekly-${target.replace("-", "")}.csv`, fileName: `주별 근로시간 표 ${target}.csv`, rowCount: (summary.weekly ?? []).reduce((n, r) => n + r.weeks.length, 0) };
+  }
   return { status: 200, csv: summaryToCsv(summary), asciiName: `oneflow-attendance-${target.replace("-", "")}.csv`, fileName: `월 근태 집계표 ${target}.csv`, rowCount: summary.rows.length };
 }

@@ -26,6 +26,7 @@ import { saveItem, saveWarehouse, setItemActive, setWarehouseActive } from "@/mo
 import { itemSchema, warehouseSchema } from "@/modules/inventory/validators";
 import { searchDepartments, searchEmployees } from "@/modules/org/queries";
 import {
+  CEO_ACCOUNT_MESSAGE,
   generateInitialPassword,
   issueAccount,
   resetPassword,
@@ -303,15 +304,22 @@ describe("퇴사 처리와 계정 관리 권한", () => {
     expect((await testDb().select().from(employee).where(eq(employee.id, id)))[0]).toMatchObject({ status: "resigned", resignedOn: "2026-12-01" });
   });
 
-  it("계정 관리 권한이 있으면 대표도 퇴사 처리할 수 있지만, 마지막 대표·시스템 관리자 계정은 끌 수 없다", async () => {
+  it("대표의 퇴사 처리는 대표만 하고, 마지막 대표·시스템 관리자 계정은 끌 수 없다", async () => {
     const db = testDb();
     const ceo = await createTestUser({ role: "ceo", departmentFunction: null });
     const sysAdmin = await createTestUser({ role: "manager", isAdmin: true, departmentFunction: "admin" });
     const sysActor = { id: sysAdmin.userId };
 
-    // 대표 말고 시스템 관리자가 남아 있으므로 대표를 퇴사 처리할 수 있다.
-    await tx((t) => resignEmployee(t, { actor: sysActor, canManageUsers: true, employeeId: ceo.employeeId!, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW }));
+    // 대표 계정의 퇴사 처리는 대표만 한다(M14: 시스템 관리자가 대표 계정을 끄고 재설정해 대표로 로그인하는 길을 막는다).
+    await expect(
+      tx((t) => resignEmployee(t, { actor: sysActor, canManageUsers: true, employeeId: ceo.employeeId!, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW })),
+    ).rejects.toThrow(new ForbiddenError(CEO_ACCOUNT_MESSAGE));
+    expect((await db.select().from(appUser).where(eq(appUser.id, ceo.userId)))[0].isActive).toBe(true);
+    // 다른 대표는 할 수 있다(시스템 관리자가 남아 있으므로 마지막 계정 관리자 보호에도 걸리지 않는다).
+    const otherCeo = await createTestUser({ role: "ceo", departmentFunction: null });
+    await tx((t) => resignEmployee(t, { actor: { id: otherCeo.userId }, canManageUsers: true, employeeId: ceo.employeeId!, resignedOn: "2026-12-01", today: "2026-12-01", now: NOW }));
     expect((await db.select().from(appUser).where(eq(appUser.id, ceo.userId)))[0].isActive).toBe(false);
+    await db.update(appUser).set({ isActive: false }).where(eq(appUser.id, otherCeo.userId));
 
     // 이제 시스템 관리자가 마지막이다. 다른 사람이 퇴사 처리하거나 계정을 끄거나 권한을 내리지 못한다.
     const LAST = /대표 또는 시스템 관리자 계정이 하나는 남아 있어야 합니다/;

@@ -268,6 +268,60 @@ export function MonthlySummaryTable({ summary }: { summary: MonthlySummary }) {
   );
 }
 
+/** 급여가 확정되어 근태가 잠긴 달의 표시 */
+export function PayrollLockedNote({ month }: { month: string }) {
+  return (
+    <p className="rounded-md bg-warning-soft px-3 py-2 text-sm text-ink" data-testid="hr-payroll-locked">
+      <strong>급여 확정됨(잠김)</strong> — {Number(month.slice(5, 7))}월은 급여가 확정되어 근태(출퇴근 정정·휴가·연차 부여·회사 휴일·근무 형태)를 고칠 수 없습니다. 고쳐야 하면 대표에게 마감 해제를 요청하세요.
+    </p>
+  );
+}
+
+/**
+ * 주별 근로시간 표(시급제 직원의 주휴 판단 자료). 주는 월~일이고 **주휴일이 속한 달**에 실린다(달을 넘는 주는 앞 달의 날까지 함께 센다).
+ * 금액·수당은 없다 — 주별 근로일수·실근로와 "소정근로일 개근" 여부만 보여 준다. 주휴수당을 줄지와 금액은 밖에서 정한다.
+ */
+export function WeeklyTable({ summary }: { summary: MonthlySummary }) {
+  const rows = (summary.weekly ?? []).filter((r) => r.weeks.length > 0);
+  if (rows.length === 0) return <p className="text-sm text-muted">표시할 주가 없습니다.</p>;
+  return (
+    <Table data-testid="hr-weekly-table">
+      <THead>
+        <TR>
+          <TH>직원</TH>
+          <TH>주(월~일)</TH>
+          <TH>주휴일</TH>
+          <TH numeric>소정근로일</TH>
+          <TH numeric>근로일수</TH>
+          <TH numeric>실근로</TH>
+          <TH numeric>결근</TH>
+          <TH numeric>무급휴가</TH>
+          <TH numeric>퇴근 누락</TH>
+          <TH>소정근로일 개근</TH>
+        </TR>
+      </THead>
+      <TBody>
+        {rows.flatMap((r) =>
+          r.weeks.map((w, index) => (
+            <TR key={`${r.employee.id}-${w.weekStart}`} data-testid={`hr-weekly-${r.employee.employeeNo}-${w.weekStart}`}>
+              <TD>{index === 0 ? <>{r.employee.name} <span className="text-muted">({r.employee.employeeNo})</span></> : null}</TD>
+              <TD className="tabular-nums">{w.weekStart.slice(5)} ~ {w.weekEnd.slice(5)}</TD>
+              <TD className="tabular-nums">{w.restDate.slice(5)}</TD>
+              <TD numeric>{w.scheduledDays}</TD>
+              <TD numeric>{w.workDays}</TD>
+              <TD numeric>{formatHourMinute(w.worked)}</TD>
+              <TD numeric>{w.absentDays}</TD>
+              <TD numeric>{formatDays(w.unpaidLeaveDays)}</TD>
+              <TD numeric>{w.missingOutCount}</TD>
+              <TD>{w.perfect === null ? <span className="text-muted">판정 보류</span> : w.perfect ? "개근" : <span className="text-danger">개근 아님</span>}</TD>
+            </TR>
+          )),
+        )}
+      </TBody>
+    </Table>
+  );
+}
+
 export function AnomalyList({ summary }: { summary: MonthlySummary }) {
   return (
     <div data-testid="hr-anomalies">

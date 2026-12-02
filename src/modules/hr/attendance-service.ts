@@ -79,6 +79,7 @@ export async function clockIn(tx: Tx, args: { actor: AttendanceActor; employeeId
  */
 export async function clockOut(tx: Tx, args: { actor: AttendanceActor; employeeId: number; source: Exclude<AttendanceSource, "manual">; now: Date }): Promise<PunchResult> {
   const { actor, employeeId, source, now } = args;
+  await assertAttendanceOpen(tx, []); // 급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다
   const target = await lockEmployee(tx, employeeId);
   const [open] = await tx.select().from(attendanceRecord).where(eq(attendanceRecord.employeeId, employeeId)).orderBy(desc(attendanceRecord.workDate)).limit(1).for("update");
   if (!open) throw new UserError(NO_OPEN_RECORD_MESSAGE);
@@ -197,6 +198,7 @@ export async function correctAttendance(tx: Tx, args: { actor: AttendanceActor; 
 export async function deleteAttendance(tx: Tx, args: { actor: AttendanceActor; id: number; reason: string }): Promise<void> {
   const { actor, id, reason } = args;
   if (reason.trim() === "") throw new UserError("삭제 사유를 입력해 주세요.");
+  await assertAttendanceOpen(tx, []); // 급여 마감 잠금(shared)을 다른 잠금보다 먼저 잡는다
   const [before] = await tx.select().from(attendanceRecord).where(eq(attendanceRecord.id, id)).for("update").limit(1);
   if (!before) throw new UserError("기록을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.");
   if (actor.employeeId === before.employeeId && actor.role !== "ceo") throw new ForbiddenError(SELF_CORRECTION_MESSAGE);

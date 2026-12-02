@@ -25,6 +25,7 @@ export function PeriodCostForm({ month }: { month: string }) {
             <Input id="cost-amount" name="amount" inputMode="decimal" />
           </Field>
           <ActionSubmit data-testid="cost-save">저장</ActionSubmit>
+          <p className="text-sm text-muted sm:col-span-3" data-testid="cost-payroll-notice">급여를 항목으로 넣으면 영업 부서와 AI 보고가 그 금액을 봅니다.</p>
         </>
       )}
     </ActionForm>

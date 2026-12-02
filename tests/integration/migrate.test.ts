@@ -84,6 +84,9 @@ const TABLES = [
   "leave_grant",
   "leave_request",
   "work_term",
+  // hr.ts (M14 급여 기록)
+  "payroll_run",
+  "payroll_slip",
 ].sort();
 
 async function publicTables(): Promise<string[]> {
@@ -124,6 +127,18 @@ describe("마이그레이션", () => {
     );
     expect(triggers.rows.map((r) => r.tgname)).toEqual(["sales_order_change_append_only"]);
     expect(triggers.rows[0].def).toMatch(/BEFORE (UPDATE OR DELETE|DELETE OR UPDATE) ON .*sales_order_change.* FOR EACH ROW/);
+  });
+
+  it("0013: 확정된 차수의 급여 명세를 고치지 못하게 하는 트리거가 설치된다", async () => {
+    const triggers = await testDb().execute<{ tgname: string; def: string }>(
+      sql`select tgname, pg_get_triggerdef(oid) as def from pg_trigger
+          where tgrelid = 'public.payroll_slip'::regclass and not tgisinternal`,
+    );
+    expect(triggers.rows.map((r) => r.tgname)).toEqual(["payroll_slip_frozen"]);
+    expect(triggers.rows[0].def).toMatch(/BEFORE (UPDATE OR DELETE|DELETE OR UPDATE) ON .*payroll_slip.* FOR EACH ROW EXECUTE FUNCTION .*payroll_slip_reject_frozen_change/);
+    // 부모 급여 월에는 트리거가 없다(상태·확정 칸은 CHECK, 삭제는 FK 가 막는다. 동작은 schema-constraints-m14.test.ts)
+    const onRun = await testDb().execute(sql`select tgname from pg_trigger where tgrelid = 'public.payroll_run'::regclass and not tgisinternal`);
+    expect(onRun.rows).toEqual([]);
   });
 
   it("0005·0006: 원장이 가리키는 줄 단위 테이블의 id 는 원장의 ref_id 와 같은 integer 다", async () => {

@@ -114,6 +114,9 @@ export const PAGE_MATRIX: Record<string, PageRule> = {
   },
   // M13 근태·휴가: hr.self(사무 전원). 부서 근태·월 집계표·설정 탭은 화면 안에서 attendance.team·hr.manage·hr.settings 로 가른다.
   "/hr": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
+  // M14 급여: payroll.view(사무 전원 — "내 명세"). 급여 입력·급여대장 탭은 대표와 대표가 지정한 급여 담당자(canPayroll),
+  // 담당자 지정 탭은 대표에게만 나온다. **이 표는 진입 권한만 본다** — 탭·조회·액션 안의 권한은 tests/integration/payroll.test.ts 가 고정한다.
+  "/payroll": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
 };
 
 // ── Route Handler ───────────────────────────────────────────────────────────
@@ -159,6 +162,13 @@ export const HANDLER_MATRIX: Record<string, HandlerRule> = {
   "GET /api/hr/summary": {
     expect: row<number>({ anon: 401, office: 403, floor: 403, ceo: 409, "manager:admin": 409, "manager:admin(일반)": 409, "staff:admin": 409 }),
   },
+  // M14 급여명세서 PDF: 본인의 확정된 명세이거나 급여 권한자(대표 + 지정 담당자)일 때만 열린다. 표에서는 없는 id 로 요청한다.
+  // **순서가 다른 핸들러와 다르다: 401 → 비밀번호 변경 대상·현장 단말 403 → 그 밖은 전부 404**(권한이 없는 것과 없는 id 를 구분하지 않는다 —
+  // 남의 명세 id 가 있는지 알려 주지 않으려는 것이다). 실제 PDF·남의 명세 404 는 tests/integration/payroll.test.ts 와 tests/e2e/payroll.desktop.spec.ts 가 본다.
+  "GET /api/payroll/slips/[id]/payslip.pdf": { sample: "/api/payroll/slips/999999999/payslip.pdf", expect: row<number>({ anon: 401, office: 404, floor: 403 }) },
+  // M14 급여대장 CSV(POST + 현재 비밀번호 재입력). 표에서는 본문 없이 POST 한다. 순서: 401 → 현장 단말 403 → **급여 권한자가 아니면 404**
+  // (시스템 관리자인 관리팀장도 404 — E2E DB 에는 지정된 담당자가 없다) → 본문 오류 400(대표). 비밀번호 확인·CSV 는 통합 테스트와 payroll.desktop.spec.ts.
+  "POST /api/payroll/ledger": { expect: row<number>({ anon: 401, office: 404, floor: 403, ceo: 400 }) },
   "GET /api/files/[...key]": { sample: "/api/files/none/00000000-0000-4000-8000-000000000000.png", expect: row<number>({ anon: 401, office: 404, floor: 404 }) },
 };
 
@@ -478,6 +488,19 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   // 근태 설정 = hr.settings(대표, 관리 부서장 — master.edit 와 같은 범위. 관리 직원 제외)
   "src/modules/hr/actions.ts#saveAttendanceSettingsAction": { expect: MASTER_EDIT },
   // 패드 출근·퇴근: PIN 으로 확인된 작업자만
+  // M14 급여. 진입은 payroll.view(사무 전원)이고 **표는 이 진입 권한만 본다**. 실제 권한 — 대표 + 대표가 지정한 급여 담당자(canPayroll),
+  // 마감 해제·담당자 지정은 대표만, 담당자 본인 명세는 대표만 — 은 service 가 DB 의 지정 목록으로 가른다(시스템 관리자·관리 부서장도 거부).
+  // tests/integration/payroll.test.ts 가 고정한다.
+  "src/modules/hr/payroll-actions.ts#createPayrollRunAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#savePayrollRunInfoAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#deletePayrollRunAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#savePayrollSlipAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#deletePayrollSlipAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#importPayrollCsvAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#confirmPayrollRunAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#unlockPayrollRunAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#setPayrollOfficerAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/payroll-actions.ts#releaseSlipHoldAction": { expect: OFFICE_ENTRY },
   "src/modules/hr/floor-actions.ts#floorClockInAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
   "src/modules/hr/floor-actions.ts#floorClockOutAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
 };

@@ -15,7 +15,7 @@ import { isDateString } from "@/lib/dates";
 import { firstParam } from "@/modules/master/filters";
 import { attendanceScopeFor, canViewTeam } from "@/modules/hr/access";
 import { formatClock, shiftDate } from "@/modules/hr/calc";
-import { AnomalyList, DayBoardTable, LeaveBalanceLine, LeaveTable, MonthDaysTable, MonthlySummaryTable, ParamForm, RawRecordsTable, SetupNeeded, SummaryTiles } from "@/modules/hr/components/hr-views";
+import { AnomalyList, DayBoardTable, LeaveBalanceLine, LeaveTable, MonthDaysTable, MonthlySummaryTable, ParamForm, PayrollLockedNote, RawRecordsTable, SetupNeeded, SummaryTiles, WeeklyTable } from "@/modules/hr/components/hr-views";
 import { LeaveRegisterForm, LeaveRequestForm, type EmployeeOption } from "@/modules/hr/components/leave-forms";
 import { PunchCard } from "@/modules/hr/components/punch-card";
 import { AttendanceSettingsForm, CorrectionForm, GrantDelete, GrantForm, HolidayDelete, HolidayForm, WorkTermDelete, WorkTermForm, type SettingsFormValues } from "@/modules/hr/components/setup-forms";
@@ -39,6 +39,7 @@ import {
   type AttendanceEmployee,
   type HrClock,
 } from "@/modules/hr/queries";
+import { isMonthLocked } from "@/modules/hr/payroll-queries";
 import type { AttendanceSettingsView } from "@/modules/hr/settings";
 import { WORK_WEEKDAY_COLUMNS } from "@/db/schema";
 import type { SessionUser } from "@/lib/auth-core";
@@ -116,6 +117,7 @@ async function MyTab({ user, clock, month }: { user: SessionUser; clock: HrClock
         </div>
       ) : null}
       <ParamForm tab="my" name="month" type="month" value={month} label="달" />
+      {(await isMonthLocked(month)) ? <PayrollLockedNote month={month} /> : null}
       {data.days && data.summary ? (
         <>
           <SummaryTiles summary={data.summary} />
@@ -188,6 +190,7 @@ async function TeamTab({ user, clock, month, date, emp, hasMonth }: { user: Sess
   return (
     <div className="flex flex-col gap-4">
       <ParamForm tab="team" name="date" type="date" value={day} label="날짜" />
+      {(await isMonthLocked(day.slice(0, 7))) ? <PayrollLockedNote month={day.slice(0, 7)} /> : null}
       {board.missingSettings.length > 0 ? <SetupNeeded missing={board.missingSettings} canEdit={can(user, "hr.settings")} /> : null}
       <DayBoardTable rows={board.rows} date={day} canFix={canFix} />
       {selected && detail ? (
@@ -241,11 +244,17 @@ async function SummaryTab({ user, clock, month }: { user: SessionUser; clock: Hr
       <div className="flex flex-wrap items-end justify-between gap-3">
         <ParamForm tab="summary" name="month" type="month" value={month} label="달" />
         {summary.rows ? (
-          <a href={`/api/hr/summary?month=${month}`} className={buttonClass("secondary", "sm")} data-testid="hr-summary-download" download>
-            월 근태 집계표 내려받기(CSV)
-          </a>
+          <div className="flex flex-wrap gap-2">
+            <a href={`/api/hr/summary?month=${month}`} className={buttonClass("secondary", "sm")} data-testid="hr-summary-download" download>
+              월 근태 집계표 내려받기(CSV)
+            </a>
+            <a href={`/api/hr/summary?month=${month}&table=weekly`} className={buttonClass("secondary", "sm")} data-testid="hr-weekly-download" download>
+              주별 근로시간 표 내려받기(CSV)
+            </a>
+          </div>
         ) : null}
       </div>
+      {(await isMonthLocked(month)) ? <PayrollLockedNote month={month} /> : null}
       {summary.rows ? (
         <>
           <MonthlySummaryTable summary={summary} />
@@ -253,6 +262,12 @@ async function SummaryTab({ user, clock, month }: { user: SessionUser; clock: Hr
             <CardHeader title="확인할 기록" description="퇴근 누락·결근·최대 근무 시간 초과·자정을 넘긴 근무·휴가일 근무. 넘기기 전에 정정할 것이 있는지 봅니다." />
             <CardBody>
               <AnomalyList summary={summary} />
+            </CardBody>
+          </Card>
+          <Card data-testid="hr-weekly-card">
+            <CardHeader title="주별 근로시간 표" description="시급제 직원의 주휴 판단 자료입니다. 주(월~일)는 주휴일이 속한 달에 실리고, 달을 넘는 주는 앞 달의 날까지 함께 셉니다. 금액·수당은 계산하지 않습니다 — 근로일수·실근로와 소정근로일 개근 여부만 보여 줍니다." />
+            <CardBody>
+              <WeeklyTable summary={summary} />
             </CardBody>
           </Card>
         </>

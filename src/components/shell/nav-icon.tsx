@@ -1,4 +1,5 @@
 import {
+  Banknote,
   Boxes,
   Building2,
   CalendarCheck,
@@ -27,6 +28,7 @@ const ICONS: Record<NavIconName, LucideIcon> = {
   tasks: ListChecks,
   duties: Users,
   hr: CalendarClock,
+  payroll: Banknote,
   company: Building2,
   master: Database,
   orders: ShoppingCart,

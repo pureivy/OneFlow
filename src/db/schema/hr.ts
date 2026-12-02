@@ -1,9 +1,10 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, date, index, integer, numeric, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
-import { appUser, employee, timestamps } from "./master";
+import { boolean, check, date, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { amount, appUser, employee, timestamps } from "./master";
 
 /**
- * 근태·휴가(M13). 마이그레이션 0011. 급여(M14)는 여기에 없다 — 금액 컬럼을 두지 않는다.
+ * 근태·휴가(M13, 마이그레이션 0011)와 급여 기록(M14, 마이그레이션 0012·0013 — 파일 아래쪽).
+ * 근태·휴가 테이블에는 금액 컬럼이 없다. 금액은 `payroll_slip`에만 있다.
  *
  * 공통 규칙
  * - 판정(지각·결근…)과 시간 집계(정규·연장·야간…)는 저장하지 않는다. `modules/hr/calc.ts`의 순수 함수가 조회 때 계산한다.
@@ -238,5 +239,121 @@ export const leaveGrant = pgTable(
     check("leave_grant_expires_on_check", sql`${t.expiresOn} is null or ${t.expiresOn} > ${t.grantedOn}`),
     check("leave_grant_note_check", sql`${t.kind} <> 'adjust' or btrim(coalesce(${t.note}, '')) <> ''`),
     index("leave_grant_employee_idx").on(t.employeeId, t.grantedOn),
+  ],
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 급여 기록(M14). 마이그레이션 0012(테이블) · 0013(확정 차수 줄의 UPDATE·DELETE 거부 트리거)
+//
+// 시스템은 급여를 **계산하지 않는다**. 세무사·노무사 사무실이 만든 월 급여 내역을 기록할 뿐이다.
+// 통상시급·배율·보험요율·세액표 같은 값을 담는 컬럼·설정은 없다.
+// 부양가족 수·주민번호·계좌번호·생년월일은 어디에도 저장하지 않는다.
+// 금액을 볼 수 있는 사람은 대표와 대표가 지정한 담당자뿐이다(`app_setting.payroll_officer_user_ids`) — 권한표의 파생 규칙이 아니다.
+// `audit_log`에는 이 두 테이블의 금액·항목·메모·사유를 남기지 않는다(`lib/audit.ts`의 허용 키 목록이 강제).
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const PAYROLL_RUN_STATUSES = ["draft", "confirmed"] as const;
+/** draft = 입력 중(초안), confirmed = 확정(그 달 근태가 잠긴다) */
+export type PayrollRunStatus = (typeof PAYROLL_RUN_STATUSES)[number];
+
+export const PAYROLL_ITEM_KINDS = ["pay", "deduction"] as const;
+/** pay = 지급 항목, deduction = 공제 항목 */
+export type PayrollItemKind = (typeof PAYROLL_ITEM_KINDS)[number];
+
+/**
+ * 급여 명세의 항목 한 줄(`payroll_slip.items` 배열의 원소). 항목 이름은 자유 입력이다.
+ * - amount: 금액(문자열, 소수 둘째 자리). 0 이상.
+ * - basis: 계산방법 글(선택). 세무사 자료에 적힌 것을 옮겨 적는 칸이고 시스템은 읽지 않는다.
+ * pay 항목의 합 = gross_amount, deduction 항목의 합 = deduction_amount 가 되도록 service 가 맞춘다(DB 는 배열 안을 보지 않는다).
+ */
+export type PayrollSlipItem = {
+  kind: PayrollItemKind;
+  label: string;
+  amount: string;
+  basis?: string | null;
+};
+
+/**
+ * 급여 월. 달마다 1행(pay_month 유니크).
+ * - pay_month: 그 달의 1일(CHECK).
+ * - status: draft | confirmed. 등록하면 draft.
+ * - revision: 확정 차수(≥ 1). **지금 고칠 수 있는 줄(초안)은 `payroll_slip.revision = payroll_run.revision`인 것**이다.
+ *   확정하면 그 차수가 얼고, 마감 해제는 status 를 draft 로 돌리면서 revision 을 +1 한다(직전 차수의 줄을 새 차수로 복사해 고친다).
+ *   그래서 "한 번도 확정된 적 없는 초안" = `status = 'draft' and revision = 1`.
+ *   가장 최근에 확정된 차수 = confirmed 면 revision, draft 면 revision − 1(1 이면 없음). 직원별로 "가장 큰 차수의 줄"을 고르지 않는다.
+ * - confirmed_at·confirmed_by: 확정 상태일 때만 둘 다 있다(초안이면 둘 다 null).
+ * - pay_on: 지급일(기록용, nullable). 급여 월의 1일보다 앞일 수 없다.
+ * - 줄(`payroll_slip`)이 하나라도 있으면 행을 지울 수 없다(FK. cascade 없음).
+ */
+export const payrollRun = pgTable(
+  "payroll_run",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    payMonth: date("pay_month", { mode: "string" }).notNull().unique(),
+    status: text("status").$type<PayrollRunStatus>().notNull().default("draft"),
+    revision: integer("revision").notNull().default(1),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    confirmedBy: integer("confirmed_by").references(() => appUser.id),
+    payOn: date("pay_on", { mode: "string" }),
+    note: text("note"),
+    createdBy: integer("created_by").references(() => appUser.id),
+    ...timestamps,
+  },
+  (t) => [
+    check("payroll_run_pay_month_check", sql`extract(day from ${t.payMonth}) = 1`),
+    check("payroll_run_status_check", sql`${t.status} in ('draft','confirmed')`),
+    check("payroll_run_revision_check", sql`${t.revision} >= 1`),
+    check(
+      "payroll_run_confirmed_check",
+      sql`(${t.status} = 'confirmed') = (${t.confirmedAt} is not null) and (${t.confirmedAt} is null) = (${t.confirmedBy} is null)`,
+    ),
+    check("payroll_run_pay_on_check", sql`${t.payOn} is null or ${t.payOn} >= ${t.payMonth}`),
+  ],
+);
+
+/**
+ * 급여 명세(급여 월 × 직원 × 차수당 1행).
+ * - revision: 이 줄이 속한 확정 차수. 초안 줄은 `payroll_run.revision`과 같다.
+ * - gross_amount(지급 합계)·deduction_amount(공제 합계)·net_amount(실지급): 모두 0 이상이고 net = gross − deduction.
+ *   공제가 지급보다 크면(실지급 음수) 입력 오류로 본다.
+ * - items: `PayrollSlipItem[]`(jsonb 배열).
+ * - attendance: 확정 때 얼린 그 직원의 월 근태 요약(jsonb 객체. M13 월 집계표의 한 줄 + 설정 스냅샷. **금액 없음**). 초안 줄은 null.
+ *   모양은 급여 service(`modules/hr/payroll-*.ts`)가 정한다.
+ * - **고칠 수 있는 줄은 "부모가 draft 이고 revision 이 부모의 revision 과 같은 줄"뿐이다.** 그 밖의 줄(확정된 차수, 마감 해제 뒤의 옛 차수)은
+ *   0013 의 트리거 `payroll_slip_frozen`이 UPDATE·DELETE 를 거부한다(직원이 받았던 명세가 사라지지 않는다).
+ *   INSERT 는 트리거가 보지 않는다 — 확정된 차수에 줄을 더하지 않는 것은 service 의 일이다.
+ * - 금액을 읽는 코드는 `modules/hr/payroll-*.ts`와 그 핸들러뿐이다(단위 테스트가 고정).
+ */
+export const payrollSlip = pgTable(
+  "payroll_slip",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    runId: integer("run_id")
+      .notNull()
+      .references(() => payrollRun.id),
+    employeeId: integer("employee_id")
+      .notNull()
+      .references(() => employee.id),
+    revision: integer("revision").notNull(),
+    grossAmount: amount("gross_amount").notNull(),
+    deductionAmount: amount("deduction_amount").notNull(),
+    netAmount: amount("net_amount").notNull(),
+    items: jsonb("items").$type<PayrollSlipItem[]>().notNull(),
+    attendance: jsonb("attendance").$type<Record<string, unknown>>(),
+    note: text("note"),
+    createdBy: integer("created_by").references(() => appUser.id),
+    updatedBy: integer("updated_by").references(() => appUser.id),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("payroll_slip_run_employee_revision_uq").on(t.runId, t.employeeId, t.revision),
+    check("payroll_slip_revision_check", sql`${t.revision} >= 1`),
+    check(
+      "payroll_slip_amounts_check",
+      sql`${t.grossAmount} >= 0 and ${t.deductionAmount} >= 0 and ${t.netAmount} >= 0 and ${t.netAmount} = ${t.grossAmount} - ${t.deductionAmount}`,
+    ),
+    check("payroll_slip_items_check", sql`jsonb_typeof(${t.items}) = 'array'`),
+    check("payroll_slip_attendance_check", sql`${t.attendance} is null or jsonb_typeof(${t.attendance}) = 'object'`),
+    index("payroll_slip_employee_idx").on(t.employeeId),
   ],
 );
