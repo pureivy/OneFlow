@@ -12,7 +12,7 @@
 - 검증 게이트: `pnpm verify`.
 - 이 파일에는 모든 작업에 필요한 규약만 둔다. 모듈별 규약은 `docs/conventions/<모듈>.md`, 스키마 요약은 `docs/conventions/schema.md`, 알려진 한계는 `docs/known-limits.md`에 있다(아래 "모듈별 규약 문서" 목차). 모듈의 코드를 고치기 전에 그 문서를 읽는다. 새 규약도 그 문서에 적는다(이 파일이 15만 자 한도를 넘지 않게).
 - 실제 회사의 사실(연혁, 인증번호, 실제 거래처명 등)을 지어내지 않는다. 시드는 `[샘플]` 접두.
-- 원격 저장소 연결과 푸시는 하지 않는다.
+- 원격 저장소는 GitHub 비공개 저장소 `pureivy/OneFlow`(`origin`)다. 푸시는 사용자가 요청할 때만 한다. 저장소를 공개로 바꾸지 않는다.
 
 ## 확인된 프레임워크 규약
 Next.js 16.4.6 기준. `node_modules/next/dist/docs/`에서 읽고 이 저장소에서 실제로 돌려 확인한 것만 적는다.
@@ -394,7 +394,7 @@ export async function savePartnerAction(_prev: ActionResult | null, formData: Fo
 - 기존 자료 삭제(M0 첫 작업, 1회): `rnr_dev`, `rnr_test`, `rnr_restore_test`를 `dropdb`로 지우고 `~/rnr-data-dev` 폴더를 삭제한다. 백업은 남기지 않는다. 실행 직전에 세 DB에 접속 중인 세션이 있는지 확인하고, 있으면(다른 프로그램이 아직 쓰는 중) 삭제를 멈추고 사용자에게 알린다. 현재 내용: `rnr_dev`에 기록 10건·직원 4건·결재 4건 등, 첨부 폴더에 항목 23개.
 - `db:reset`, 테스트 하네스, drop·truncate를 하는 모든 스크립트는 접속 호스트가 localhost이고 DB 이름이 `oneflow_`로 시작할 때만 실행된다.
 - 이 저장소의 스크립트·테스트는 `oneflow_`로 시작하지 않는 DB에 스스로 접속하지 않는다. 유일한 예외는 `pnpm db:create --allow-maintenance-db`다: `oneflow_` DB가 하나도 없는 첫 실행에서 사람이 이 옵션을 직접 붙였을 때만 유지보수 DB(`postgres`)에 접속하고, 거기서 하는 일은 `pg_database` 조회와 `CREATE DATABASE oneflow_*` 두 가지뿐이다. 옵션 없이 실행하면 접속하지 않고 안내(`createdb -E UTF8 -T template0 oneflow_dev` 후 재실행, 또는 옵션 사용)만 출력하고 멈춘다. `oneflow_` DB가 하나라도 있으면 그 DB에 접속해 나머지를 만든다.
-- 마일스톤마다 로컬 git 커밋을 남긴다. 원격 저장소 연결과 푸시는 하지 않는다.
+- 마일스톤마다 로컬 git 커밋을 남긴다. 푸시는 사용자가 요청할 때만 한다(`origin` = 비공개 `pureivy/OneFlow`).
 - 한글 폰트는 npm `pretendard` 패키지의 정적 폰트(SIL OFL)를 `assets/fonts/`에 복사해 쓴다. M0 스파이크가 실패하면 Noto Sans KR TTF, 그래도 실패하면 인쇄용 HTML을 Playwright Chromium으로 PDF 변환하는 방식으로 바꾼다.
 
 **알려진 한계**: 만들지 않았거나 확인하지 못한 것은 `docs/known-limits.md`에 마일스톤별로 있다(사용자 결정 대기 항목 포함). 새 한계도 거기에 적는다.
