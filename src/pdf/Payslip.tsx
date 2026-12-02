@@ -6,7 +6,7 @@ import { PDF_FONT_FAMILY, registerPdfFonts } from "./fonts";
 /**
  * 급여명세서 PDF(M14). 확정 때 얼려 둔 명세 줄을 그대로 그린다(조회·권한은 Route Handler — `server-only`·`next/*`를 쓰지 않는다).
  * 시스템은 금액을 계산하지 않는다: 항목·금액·계산방법은 입력된 그대로이고, 근로일수·시간은 확정 때 얼린 월 근태 요약이다.
- * 법정 기재사항을 모두 담았는지는 확인하지 않았다(노무사 확인 대상 — CLAUDE.md "알려진 한계").
+ * 법정 기재사항을 모두 담았는지는 확인하지 않았다(노무사 확인 대상 — docs/known-limits.md).
  */
 export type PayslipData = {
   companyName: string;

@@ -1,6 +1,6 @@
 # OneFlow — (주)알앤알코리아 통합관리 시스템
 
-Next.js 16(App Router) + PostgreSQL + Drizzle. 계획은 `docs/plan.md`, 결정과 코드 규약은 `CLAUDE.md`.
+Next.js 16(App Router) + PostgreSQL + Drizzle. 계획은 `docs/plan.md`, 결정과 코드 규약은 `CLAUDE.md`(모듈별 규약은 `docs/conventions/`).
 
 ## 처음 실행
 
@@ -30,7 +30,7 @@ pnpm dev                        # http://localhost:3000
 | `pnpm db:generate` | 스키마 변경으로 SQL 마이그레이션 생성(`drizzle/`). 트리거 등 수기 SQL은 `pnpm exec drizzle-kit generate --custom --name=…` |
 | `pnpm db:migrate` | 마이그레이션 적용. `--target dev\|test\|e2e`(기본 dev) |
 | `pnpm db:seed` / `pnpm db:seed:demo` | 기본 시드 / 시연 시드(기본 + 최근 30일의 [샘플] 발주·생산·입고·출고·반품 이력). 시연 때 사람이 확인할 항목은 `docs/demo-checklist.md` |
-| `pnpm db:import:company-docs --dir "<자료 폴더>"` | 회사가 준 자료(인증서·수출실적증명서·회사소개서)의 값을 회사정보에 넣고, 회사소개서의 제품 45건을 임시 코드(`TMP-001`~`TMP-045`, 단위 "개" 임시)의 품목으로 넣는다(코드는 `/master` 품목에서 이카운트 코드로 바꾼다. 확정 전에는 재고를 만들지 않는다). 다시 돌려도 중복되지 않는다. 기본 시드(시연 시드를 쓰면 그 뒤)에 돌린다. HACCP 사본은 폴더의 생년월일을 가린 파일을 올린다(원본은 `--include-personal`을 붙일 때만). 자세한 규칙은 `CLAUDE.md`의 "실제 회사 자료 가져오기" |
+| `pnpm db:import:company-docs --dir "<자료 폴더>"` | 회사가 준 자료(인증서·수출실적증명서·회사소개서)의 값을 회사정보에 넣고, 회사소개서의 제품 45건을 임시 코드(`TMP-001`~`TMP-045`, 단위 "개" 임시)의 품목으로 넣는다(코드는 `/master` 품목에서 이카운트 코드로 바꾼다. 확정 전에는 재고를 만들지 않는다). 다시 돌려도 중복되지 않는다. 기본 시드(시연 시드를 쓰면 그 뒤)에 돌린다. HACCP 사본은 폴더의 생년월일을 가린 파일을 올린다(원본은 `--include-personal`을 붙일 때만). 자세한 규칙은 `docs/conventions/company-docs-import.md` |
 | `pnpm db:reset` | DB를 비우고 마이그레이션 재적용(시드는 따로) |
 | `pnpm db:import:company-docs --dir "<자료 폴더>"` | 회사가 준 자료(2026-12-02)의 기본현황·연혁·인증·특허·상표·수출 실적을 회사정보에, 회사소개서의 제품 45건을 임시 코드의 품목에 넣고 인증서 사본 PDF를 올린다. 기본 시드 뒤에 실행하고, 다시 돌려도 중복되지 않는다. `db:reset` 뒤에는 다시 돌린다 |
 | `pnpm db:backup` | `pg_dump`로 `backups/`에 백업 |
@@ -64,7 +64,7 @@ DB를 지우는 명령은 접속 호스트가 localhost이고 DB 이름이 `onef
 - `출고`(/shipments): 발주 잔량에서 출고계획을 만들면 선입선출로 LOT 이 할당된다. 확정은 현장 패드(/floor/ship)에서 LOT 라벨을 찍어 하고, 확정하면 재고 차감·거래명세서 발행·발주 종결 판정이 한 번에 일어난다.
 - 거래명세서 PDF: `/api/shipments/<출고 id>/statement.pdf`(금액 권한자만). 반품·교환, 배송 정보(운송사·송장·배송 완료)도 같은 화면에서 다룬다.
 - 종단 시나리오 E2E(`tests/e2e/full-flow.spec.ts`, docs/plan.md 5절 1~8번)는 전체 E2E 의 맨 마지막에 돈다. 따로 돌릴 때: `pnpm test:e2e --project=full-flow --no-deps`.
-- 규칙·잠금 순서·알려진 한계는 `CLAUDE.md`의 "출고·물류" 절.
+- 규칙·잠금 순서·알려진 한계는 `docs/conventions/shipping.md`.
 
 ## AI 보고 (M12)
 
@@ -72,7 +72,7 @@ DB를 지우는 명령은 접속 호스트가 localhost이고 DB 이름이 `onef
 - AI 는 **이 Mac 에 로그인된 Anthropic 구독의 Claude Code CLI**(`claude`)를 서버가 실행해서 부른다. API 키·SDK 를 쓰지 않는다. 그래서 ① 서버를 띄운 macOS 사용자 계정으로 `claude`에 로그인돼 있어야 하고 ② 구독 사용 한도를 Claude Code 와 함께 쓴다.
 - 호출이 실패하면(로그인 없음·한도·시간 초과) 같은 숫자로 만든 "기본 양식" 보고가 실패 사유와 함께 저장된다.
 - 설정(`.env.local`, 설명은 `.env.example`): `AI_MODE`(`cli` 기본 · `fake` 모의 응답 · `off` 끔), `AI_MODEL`(기본 `sonnet`), `AI_CLI_PATH`, `AI_TIMEOUT_MS`, `AI_MAX_WAITING`(실행 중인 호출 뒤에서 기다릴 수 있는 요청 수, 기본 2 — 넘으면 "잠시 뒤 다시"). 서버 환경에 `ANTHROPIC_*`·`CLAUDE_CODE_USE_*` 값이 있어도 AI 호출에는 넘기지 않는다(구독 로그인으로만 호출). 테스트와 E2E 는 항상 모의 응답을 쓰고 실제 CLI 를 부르지 않는다. 화면만 볼 때는 `AI_MODE=fake pnpm dev`.
-- 규칙·한계는 `CLAUDE.md`의 "AI 보고" 절.
+- 규칙·한계는 `docs/conventions/ai.md`.
 
 ## 근태·휴가 (M13)
 
