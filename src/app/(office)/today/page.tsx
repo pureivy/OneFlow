@@ -8,7 +8,9 @@ import { PageHeader } from "@/components/ui/page-header";
 import { AutoRefresh } from "@/hooks/use-auto-refresh";
 import { requireOfficeUser } from "@/lib/auth";
 import { can } from "@/lib/authz";
-import { formatKoreanDate, today } from "@/lib/clock";
+import { formatKoreanDate, now, today } from "@/lib/clock";
+import { PunchCard } from "@/modules/hr/components/punch-card";
+import { getPunchState } from "@/modules/hr/queries";
 import { DailyReportForm } from "@/modules/work/components/daily-report-form";
 import { TaskAddForm } from "@/modules/work/components/task-add-form";
 import { TaskItem } from "@/modules/work/components/task-item";
@@ -33,6 +35,8 @@ export default async function TodayPage() {
     getTodayBoard(user.employeeId, todayStr),
     user.employeeId !== null ? getDailyReport(user.employeeId, todayStr) : Promise.resolve(null),
   ]);
+  // 출퇴근 카드(M13): 근무 형태가 있는 본인에게만. 근태 대상이 아니면 아무것도 그리지 않는다.
+  const punch = can(user, "attendance.punch") ? await getPunchState(user.employeeId, { today: todayStr, now: await now() }) : null;
   const showPosition = board.positions.length > 1;
   const carried = board.todo.filter((t) => t.overdue).length;
   const inherited = board.positions.filter((p) => p.via !== "holder");
@@ -43,6 +47,7 @@ export default async function TodayPage() {
       <PageHeader title="오늘 업무" description={formatKoreanDate(todayStr)} />
 
       <div className="mx-auto flex max-w-2xl flex-col gap-4 lg:mx-0">
+        {punch?.eligible ? <PunchCard state={punch} /> : null}
         <p className="flex flex-wrap items-center gap-2 text-sm text-muted" data-testid="today-summary">
           <span>
             남은 일 <strong className="text-ink tabular-nums" data-testid="today-todo-count">{board.todo.length}</strong>건

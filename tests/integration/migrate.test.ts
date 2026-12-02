@@ -8,7 +8,7 @@ import { testDb } from "../helpers/db";
 import { testDatabaseUrl } from "../helpers/env";
 
 /**
- * 지금까지의 마이그레이션이 만드는 테이블 전체(CLAUDE.md "테이블 목록"의 M0~M12 전부).
+ * 지금까지의 마이그레이션이 만드는 테이블 전체(CLAUDE.md "테이블 목록"의 M0~M13 전부).
  * 정확히 이 집합이어야 한다. 표에 없는 테이블이 끼어들면 실패한다.
  */
 const TABLES = [
@@ -78,6 +78,12 @@ const TABLES = [
   "purchase_order_line",
   "purchase_receipt",
   "sales_invoice",
+  // hr.ts (M13 근태·휴가)
+  "attendance_record",
+  "company_holiday",
+  "leave_grant",
+  "leave_request",
+  "work_term",
 ].sort();
 
 async function publicTables(): Promise<string[]> {

@@ -1,5 +1,6 @@
 import { accountPanel } from "./panels/account";
 import { aiSummaryPanel } from "./panels/ai-summary";
+import { attendancePanel } from "./panels/attendance";
 import { attentionPanel } from "./panels/attention";
 import { financeTrendPanel } from "./panels/finance-trend";
 import { highlightsPanel } from "./panels/highlights";
@@ -39,5 +40,6 @@ export const DASHBOARD_PANELS: readonly DashboardPanel[] = [
   highlightsPanel, // M3 업무일지
   stockSummaryPanel, // M8 재고
   vacantPositionsPanel, // M2 조직
+  attendancePanel, // M13 오늘 근태(근태 대상이 없으면 그리지 않는다)
   accountPanel, // M0
 ];

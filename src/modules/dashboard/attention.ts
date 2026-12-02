@@ -2,6 +2,7 @@ import "server-only";
 import { can } from "@/lib/authz";
 import { listCertificationsNeedingAttention } from "@/modules/company/queries";
 import { unpricedReceiptAttention } from "@/modules/finance/dashboard";
+import { attendanceAttention } from "@/modules/hr/dashboard";
 import { scrapDue, stockShortage } from "@/modules/inventory/attention";
 import { listPendingAcknowledgements } from "@/modules/org/position-queries";
 import { orderAttention } from "@/modules/orders/dashboard";
@@ -46,7 +47,7 @@ const certifications: AttentionSource = async (ctx) => {
   ];
 };
 
-export const ATTENTION_SOURCES: AttentionSource[] = [overdueTasks, vacantPositions, pendingHandovers, certifications, orderAttention, shippingAttention, productionAttention, qcAttention, stockShortage, scrapDue, unpricedReceiptAttention];
+export const ATTENTION_SOURCES: AttentionSource[] = [overdueTasks, vacantPositions, pendingHandovers, certifications, orderAttention, shippingAttention, productionAttention, qcAttention, stockShortage, scrapDue, unpricedReceiptAttention, attendanceAttention];
 
 export async function loadAttention(ctx: Parameters<AttentionSource>[0]) {
   return (await Promise.all(ATTENTION_SOURCES.map((source) => source(ctx)))).flat();

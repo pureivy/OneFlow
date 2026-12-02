@@ -42,7 +42,7 @@ export default async function DashboardPage() {
       </div>
       <div className="mt-3 grid grid-cols-1 gap-3 lg:mt-4 lg:grid-cols-2 lg:gap-4" data-testid="dashboard-main">
         {main.map(({ key, wide, Component }) => (
-          <div key={key} className={cn("min-w-0", wide ? "lg:col-span-2" : "")}>
+          <div key={key} className={cn("min-w-0 empty:hidden", wide ? "lg:col-span-2" : "")}>
             <Component ctx={ctx} />
           </div>
         ))}

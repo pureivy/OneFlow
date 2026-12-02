@@ -42,6 +42,7 @@ describe("can", () => {
   it("현장 단말은 명시된 권한만 가진다", () => {
     const allowed = ACTIONS.filter((a) => can(floor, a)).sort();
     expect(allowed).toEqual([
+      "attendance.punch",
       "floor.inventory",
       "floor.use",
       "inventory.edit",
@@ -298,6 +299,31 @@ describe("can", () => {
       expect(can(user("staff", "other", true), action), action).toBe(true);
       expect(can(floor, action), action).toBe(false);
     }
+  });
+
+  it("M13 근태·휴가: 출퇴근은 사무 전원과 현장 단말, 관리는 관리 부서, 설정은 관리 부서장만", () => {
+    for (const fn of [...FUNCTIONS, null]) {
+      for (const role of ["manager", "staff"] as const) {
+        const who = user(role, fn);
+        expect(can(who, "attendance.punch"), `${role}/${fn}`).toBe(true);
+        expect(can(who, "hr.self"), `${role}/${fn}`).toBe(true);
+        expect(can(who, "attendance.team"), `${role}/${fn}`).toBe(role === "manager");
+        expect(can(who, "hr.manage"), `${role}/${fn}`).toBe(fn === "admin");
+        expect(can(who, "hr.settings"), `${role}/${fn}`).toBe(role === "manager" && fn === "admin");
+      }
+    }
+    for (const action of ["attendance.punch", "hr.self", "attendance.team", "hr.manage", "hr.settings"] as const) {
+      expect(can(ceo, action), action).toBe(true);
+      expect(can(user("staff", "other", true), action), action).toBe(true);
+      // 현장 단말은 출퇴근만(패드 액션이 requireFloorWorker 로 PIN 작업자를 확인한다)
+      expect(can(floor, action), action).toBe(action === "attendance.punch");
+    }
+    // attendance.team 의 부서 범위: 부서장은 자기 부서만(전 직원 범위는 hr.manage 가 따로 준다).
+    const productionManager = { ...user("manager", "production"), departmentId: 20 };
+    expect(canForDepartment(productionManager, "attendance.team", 20)).toBe(true);
+    expect(canForDepartment(productionManager, "attendance.team", 10)).toBe(false);
+    expect(canForDepartment({ ...user("staff", "production"), departmentId: 20 }, "attendance.team", 20)).toBe(false);
+    expect(canForDepartment({ ...user("ceo", null), departmentId: null }, "attendance.team", 10)).toBe(true);
   });
 
   it("부서 단위 권한(canForDepartment): 부서장은 자기 부서만, 대표·시스템 관리자는 모든 부서", () => {

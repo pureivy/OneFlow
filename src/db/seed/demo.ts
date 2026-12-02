@@ -2,6 +2,7 @@ import type { Db } from "@/lib/db";
 import { seedBase, type SeedOptions } from "./base";
 import { seedDemoCompany } from "./demo-company";
 import { seedDemoFinance } from "./demo-finance";
+import { seedDemoHr } from "./demo-hr";
 import { seedDemoHistory } from "./demo-history";
 import { seedDemoOrders } from "./demo-orders";
 import { seedDemoWork } from "./demo-work";
@@ -28,6 +29,8 @@ export const DEMO_STEPS: DemoStep[] = [
   { name: "M5~M9 최근 30일 업무 이력", run: seedDemoHistory, history: true },
   // ── M10 재무: 이력이 만든 매출·매입 위에 입금·지급·진행 중인 구매발주(이력에 기대므로 같이 E2E 에서 뺀다) ──
   { name: "M10 입금·지급·구매발주", run: seedDemoFinance, history: true },
+  // ── M13 근태·휴가: [샘플] 근태 설정·근무 형태·최근 출퇴근·휴가(현황판·/today·/floor 에 근태 카드가 생기므로 E2E 에서 뺀다) ──
+  { name: "M13 근태·휴가", run: seedDemoHr, history: true },
 ];
 
 /**

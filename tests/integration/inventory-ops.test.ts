@@ -659,7 +659,7 @@ describe("M8 재고 운영", () => {
     const [override] = await testDb().select().from(auditLog).where(eq(auditLog.action, "override"));
     expect(override).toMatchObject({ userId: terminal.userId, actingEmployeeId: worker.employeeId, reason: "오염", after: { approverEmployeeId: approver.employeeId } });
     // 모든 패드 변경은 감사 로그에 남는다(원장 쓰기마다 postMovement 가 기록한다): 입고·이동·조정·폐기 4건 + 입고 문서 1건
-    const ledgerAudits = await testDb().select().from(auditLog).where(and(eq(auditLog.entityTable, "stock_ledger"), eq(auditLog.action, "create"), eq(auditLog.userId, terminal.userId)));
+    const ledgerAudits = await testDb().select().from(auditLog).where(and(eq(auditLog.entityTable, "stock_ledger"), eq(auditLog.action, "create"), eq(auditLog.userId, terminal.userId))).orderBy(auditLog.id);
     expect(ledgerAudits).toHaveLength(4);
     expect(ledgerAudits.every((a) => a.actingEmployeeId === worker.employeeId)).toBe(true);
     expect(ledgerAudits.map((a) => a.reason)).toEqual([null, "보관 위치 변경", "실사 차이", "오염"]);

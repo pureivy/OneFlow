@@ -8,3 +8,4 @@ export * from "./sales";
 export * from "./production";
 export * from "./shipping";
 export * from "./finance";
+export * from "./hr";

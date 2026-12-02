@@ -78,6 +78,13 @@
       "when": 1796176112223,
       "tag": "0010_m12_ai_report",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796195604753,
+      "tag": "0011_m13_hr_schema",
+      "breakpoints": true
     }
   ]
 }

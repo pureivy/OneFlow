@@ -78,6 +78,12 @@ export type Action =
   | "report.view" // 생산원가·수익성·월 손익·자금 현황(view_amount 와 같은 범위)
   | "export.run" // 내보내기(금액이 담기므로 view_amount 와 같은 범위)
   | "import.run" // 가져오기(기준정보를 바꾸므로 master.edit 와 같은 범위)
+  // M13 근태·휴가
+  | "attendance.punch" // 출근·퇴근 기록(사무 전원 + 현장 단말의 작업자 서브세션). 사무 액션은 단말을 거부하고 본인 것만 찍는다
+  | "hr.self" // /hr 진입, 내 근태, 내 휴가 신청·취소, 내 연차(사무 전원)
+  | "attendance.team" // 부서 근태 조회, 휴가 등록·승인·반려. 부서장은 자기 부서만(canForDepartment)
+  | "hr.manage" // 전 직원 근태 조회·정정, 근무 형태, 회사 휴일, 연차 부여, 휴가 등록, 월 근태 집계표·CSV(관리 부서장·직원)
+  | "hr.settings" // 근태 설정 편집(시간 집계를 바꾸는 값이라 관리 부서장만. 직원 제외)
   // 현장 패드
   | "floor.use";
 
@@ -147,6 +153,12 @@ export const PERMISSIONS: Record<Action, Rule> = {
   "report.view": { roles: OFFICE, functions: ["admin", "sales"] },
   "export.run": { roles: OFFICE, functions: ["admin", "sales"] },
   "import.run": { roles: LEADERS, functions: ["admin"] },
+
+  "attendance.punch": { roles: ["ceo", "manager", "staff", "floor"] },
+  "hr.self": { roles: OFFICE },
+  "attendance.team": { roles: LEADERS },
+  "hr.manage": { roles: OFFICE, functions: ["admin"] },
+  "hr.settings": { roles: LEADERS, functions: ["admin"] },
 
   "floor.use": { roles: ["floor"], exact: true },
 };

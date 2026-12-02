@@ -23,6 +23,7 @@ export type NavIconName =
   | "finance"
   | "reports"
   | "labels"
+  | "hr"
   | "settings"
   | "receive"
   | "stock";
@@ -45,6 +46,7 @@ export const OFFICE_NAV: readonly NavItem[] = [
   { href: "/today", label: "오늘 업무", icon: "today", milestone: "M3", enabled: true, permission: "task.do", primary: true },
   { href: "/tasks", label: "업무", icon: "tasks", milestone: "M3", enabled: true, permission: "task.view" },
   { href: "/duties", label: "조직·직무", icon: "duties", milestone: "M2", enabled: true, permission: "duty.view" },
+  { href: "/hr", label: "근태·휴가", icon: "hr", milestone: "M13", enabled: true, permission: "hr.self" },
   { href: "/orders", label: "발주", icon: "orders", milestone: "M5", enabled: true, permission: "order.view", primary: true },
   { href: "/production", label: "생산", icon: "production", milestone: "M6", enabled: true, permission: "production.view" },
   { href: "/inventory", label: "재고", icon: "inventory", milestone: "M4", enabled: true, permission: "inventory.view", primary: true },

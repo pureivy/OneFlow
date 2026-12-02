@@ -112,6 +112,8 @@ export const PAGE_MATRIX: Record<string, PageRule> = {
   "/reports": {
     expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor", "manager:production": "forbidden", "manager:logistics": "forbidden", "staff:production": "forbidden", "staff:logistics": "forbidden" }),
   },
+  // M13 근태·휴가: hr.self(사무 전원). 부서 근태·월 집계표·설정 탭은 화면 안에서 attendance.team·hr.manage·hr.settings 로 가른다.
+  "/hr": { expect: row<PageOutcome>({ anon: "→/login", office: "ok", floor: "→/floor" }) },
 };
 
 // ── Route Handler ───────────────────────────────────────────────────────────
@@ -150,6 +152,12 @@ export const HANDLER_MATRIX: Record<string, HandlerRule> = {
   // (모델을 부르지 않는다). 순서는 401 → 403 → 400. 실제 문답은 tests/e2e/ai-report.desktop.spec.ts 가 fake 어댑터로 본다.
   "POST /api/ai/chat": {
     expect: row<number>({ anon: 401, office: 400, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
+  },
+  // M13 월 근태 집계표 CSV: hr.manage(대표, 관리 부서장·직원). 표의 E2E DB 에는 근태 설정이 없어 권한을 통과하면 409
+  // ("설정 필요" — 0 으로 채운 표를 내주지 않는다). 순서는 401 → 403 → 409. 실제 CSV 는 tests/integration/hr.test.ts(runAttendanceExport)와
+  // tests/e2e/hr.desktop.spec.ts 가 본다.
+  "GET /api/hr/summary": {
+    expect: row<number>({ anon: 401, office: 403, floor: 403, ceo: 409, "manager:admin": 409, "manager:admin(일반)": 409, "staff:admin": 409 }),
   },
   "GET /api/files/[...key]": { sample: "/api/files/none/00000000-0000-4000-8000-000000000000.png", expect: row<number>({ anon: 401, office: 404, floor: 404 }) },
 };
@@ -450,4 +458,26 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   "src/modules/ai/actions.ts#generateAiReportAction": { expect: AI_REPORT },
   // M11 가져오기(품목·거래처·기초재고 CSV) = import.run(대표, 관리 부서장, 시스템 관리자 — master.edit 와 같은 범위)
   "src/modules/master/import-actions.ts#importCsvAction": { expect: MASTER_EDIT },
+  // M13 근태·휴가. 사무 출퇴근 = attendance.punch 뒤 현장 단말 거부(단말은 아래 패드 액션). 휴가 신청·등록·승인·취소 = hr.self 로 들어오고
+  // "누가 누구 것을"(본인 것 금지, 부서장은 자기 부서)은 service 가 가른다 — tests/integration/hr.test.ts 가 고정한다.
+  "src/modules/hr/actions.ts#clockInAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/actions.ts#clockOutAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/actions.ts#requestLeaveAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/actions.ts#registerLeaveAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/actions.ts#decideLeaveAction": { expect: OFFICE_ENTRY },
+  "src/modules/hr/actions.ts#cancelLeaveAction": { expect: OFFICE_ENTRY },
+  // 정정·근무 형태·회사 휴일·연차 부여 = hr.manage(대표, 관리 부서장·직원 — finance.edit 와 같은 범위)
+  "src/modules/hr/actions.ts#correctAttendanceAction": { expect: FINANCE_EDIT },
+  "src/modules/hr/actions.ts#deleteAttendanceAction": { expect: FINANCE_EDIT },
+  "src/modules/hr/actions.ts#grantLeaveAction": { expect: FINANCE_EDIT },
+  "src/modules/hr/actions.ts#deleteLeaveGrantAction": { expect: FINANCE_EDIT },
+  "src/modules/hr/actions.ts#saveWorkTermAction": { expect: FINANCE_EDIT },
+  "src/modules/hr/actions.ts#deleteWorkTermAction": { expect: FINANCE_EDIT },
+  "src/modules/hr/actions.ts#saveCompanyHolidayAction": { expect: FINANCE_EDIT },
+  "src/modules/hr/actions.ts#deleteCompanyHolidayAction": { expect: FINANCE_EDIT },
+  // 근태 설정 = hr.settings(대표, 관리 부서장 — master.edit 와 같은 범위. 관리 직원 제외)
+  "src/modules/hr/actions.ts#saveAttendanceSettingsAction": { expect: MASTER_EDIT },
+  // 패드 출근·퇴근: PIN 으로 확인된 작업자만
+  "src/modules/hr/floor-actions.ts#floorClockInAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
+  "src/modules/hr/floor-actions.ts#floorClockOutAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", "floor+worker": "pass" }) },
 };

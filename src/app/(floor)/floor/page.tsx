@@ -2,8 +2,13 @@ import Link from "next/link";
 import { NavIcon } from "@/components/shell/nav-icon";
 import { floorButtonClass } from "@/components/ui/floor-button";
 import { getFloorWorker, requireFloorUser } from "@/lib/auth";
+import { can } from "@/lib/authz";
+import { now, today } from "@/lib/clock";
 import { getDb } from "@/lib/db";
 import { FLOOR_NAV, visibleNav } from "@/lib/nav";
+import { FloorPunch } from "@/modules/hr/components/floor-punch";
+import { getPunchState } from "@/modules/hr/queries";
+import { newPadRequestId } from "@/modules/inventory/pad-request";
 import { listFloorWorkers } from "@/modules/org/floor-auth";
 import { FLOOR_IDLE_MINUTES } from "@/modules/org/floor-auth-validators";
 import { FloorLockButton } from "./_components/floor-lock-button";
@@ -17,6 +22,8 @@ export default async function FloorHomePage() {
   if (!worker) return <FloorWorkerGate workers={await listFloorWorkers(getDb())} />;
 
   const tiles = visibleNav(FLOOR_NAV, user);
+  // 출근·퇴근(M13): 근무 형태가 있는 작업자에게만 보인다. 누구의 기록인지는 서버 세션의 작업자에서 읽는다.
+  const punch = can(user, "attendance.punch") ? await getPunchState(worker.employeeId, { today: await today(), now: await now() }) : null;
   return (
     <>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface p-4">
@@ -31,6 +38,8 @@ export default async function FloorHomePage() {
         </div>
         <FloorLockButton />
       </div>
+
+      {punch?.eligible ? <FloorPunch state={punch} requestId={newPadRequestId()} /> : null}
 
       <h1 className="mb-4 text-2xl font-semibold text-ink">현장 홈</h1>
       {tiles.length === 0 ? (

@@ -99,7 +99,8 @@ describe("시연 시드: 최근 업무·업무지시·업무일지", () => {
     const count = async () => ({
       tasks: (await db.select().from(task)).length,
       reports: (await db.select().from(dailyReport)).length,
-      notifications: (await db.select().from(notification)).length,
+      // 업무지시 알림만 센다(시연 시드의 근태 단계(M13)가 휴가 알림을 따로 넣는다)
+      notifications: (await db.select().from(notification)).filter((n) => n.kind === "task_directive").length,
       plans: (await db.select().from(periodPlan)).length,
       audits: (await db.select().from(auditLog)).length,
     });
@@ -111,7 +112,7 @@ describe("시연 시드: 최근 업무·업무지시·업무일지", () => {
     const tasks = await db.select().from(task);
     for (const t of tasks) expect(t.title.startsWith("[샘플]"), t.title).toBe(true);
     expect(tasks.filter((t) => t.source === "directive").map((t) => t.dueOn)).toEqual(["2026-12-03", "2026-12-03"]);
-    for (const n of await db.select().from(notification)) expect(n.title).toBe("업무지시: [샘플] 연말 재고 실사 준비");
+    for (const n of (await db.select().from(notification)).filter((row) => row.kind === "task_directive")) expect(n.title).toBe("업무지시: [샘플] 연말 재고 실사 준비");
     for (const r of await db.select().from(dailyReport)) {
       for (const text of [r.content, r.issuesText, r.tomorrowText]) if (text !== null) expect(text.startsWith("[샘플]"), text).toBe(true);
     }
