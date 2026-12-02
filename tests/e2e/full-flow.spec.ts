@@ -498,6 +498,73 @@ test("종단 시나리오 1~11: 발주 → 변경 → 생산지시 → 패드 �
     await expect(trendPanel.getByTestId("trend-monthly-2026-12").getByTestId("trend-sales")).toHaveText(won(pnlBefore.sales));
     await expect(page.getByTestId("panel-shipping").getByTestId("sales-month")).toContainText(`${won(pnlBefore.sales)}원`);
     await expectNoHorizontalOverflow(page);
+
+    // ── 11(이어서). AI 월 보고(모의 어댑터): 숫자 표 = 저장된 스냅샷 = 위의 보고 화면 ──
+    // 12월 보고는 앞선 스펙이 12-01 기준으로 만들어 둔 행이 있을 수 있다. 다시 생성하면 같은 행이 오늘(12-09) 숫자로 바뀐다.
+    await page.goto("/reports?tab=ai&kind=monthly&date=2026-12-09");
+    await expect(page.getByTestId("ai-report-title")).toHaveText("월 보고 · 2026년 12월");
+    await page.getByTestId("ai-generate").click();
+    await expect(page.getByTestId("ai-generated-at")).toContainText("2026. 12. 09. 09:00");
+    await expect(page.getByTestId("ai-narrative")).toContainText("[모의 AI 응답]");
+    await expect(page.getByTestId("ai-source")).toHaveText("AI 작성");
+    await expect(page.getByTestId("ai-fallback")).toHaveCount(0);
+    const operating = gross - pnlBefore.other - 1000000;
+    await expect(page.getByTestId("ai-pnl-sales")).toHaveText(`${won(pnlBefore.sales)}원`);
+    await expect(page.getByTestId("ai-pnl-cost")).toHaveText(`${won(pnlBefore.cost)}원`);
+    await expect(page.getByTestId("ai-pnl-gross")).toHaveText(`${won(gross)}원`);
+    await expect(page.getByTestId("ai-pnl-other")).toHaveText(`${won(pnlBefore.other + 1000000)}원`);
+    await expect(page.getByTestId("ai-pnl-operating")).toHaveText(`${won(operating)}원`);
+    await expect(page.getByTestId("ai-period-sales")).toContainText(`${won(pnlBefore.sales)}원`);
+    await expect(page.getByTestId("ai-period-profit")).toContainText(`${won(gross)}원`);
+    // 제품 1 은 이 시나리오만 출고했으므로 5절 11번의 숫자가 그대로 나온다
+    const aiItem = page.getByTestId("ai-item-FG-001");
+    await expect(aiItem).toContainText("316 박스");
+    await expect(aiItem).toContainText("9,480,000");
+    await expect(aiItem).toContainText("3,100,000");
+    await expect(aiItem).toContainText("6,380,000");
+    await expect(aiItem).toContainText("67.3%");
+    const nowBalance = await balance();
+    await expect(page.getByTestId("ai-receivable")).toContainText(`${won(nowBalance.receivable)}원`);
+    await expect(page.getByTestId("ai-payable")).toContainText(`${won(nowBalance.payable)}원`);
+    await expect(page.getByTestId("ai-period-cash-in")).toContainText("6,600,000원");
+    await expectNoHorizontalOverflow(page);
+    type StoredSnapshot = {
+      asOf: string;
+      range: { from: string; to: string };
+      monthPnl: { sales: string; cost: string; grossProfit: string; otherCost: string; operatingProfit: string };
+      period: { items: { itemCode: string; qty: string; sales: string; cost: string; profit: string; marginPct: string | null }[] };
+      status: { finance: { receivable: string; payable: string } };
+    };
+    const stored = await e2eQuery<{ source: string; snapshot: StoredSnapshot }>("select source, snapshot from ai_report where kind = 'monthly' and period_start = '2026-12-01'");
+    expect(stored).toHaveLength(1);
+    expect(stored[0].source).toBe("ai");
+    const snap = stored[0].snapshot;
+    expect(snap).toMatchObject({ asOf: "2026-12-09", range: { from: "2026-12-01", to: "2026-12-09" } });
+    expect(snap.period.items.find((i) => i.itemCode === "FG-001")).toMatchObject({ qty: "316.000", sales: "9480000.00", cost: "3100000.00", profit: "6380000.00", marginPct: "67.3" });
+    expect(Number(snap.monthPnl.sales)).toBe(pnlBefore.sales);
+    expect(Number(snap.monthPnl.cost)).toBe(pnlBefore.cost);
+    expect(Number(snap.monthPnl.grossProfit)).toBe(gross);
+    expect(Number(snap.monthPnl.operatingProfit)).toBe(operating);
+    // 이 시나리오의 몫만 떼면 5절 11번 그대로다: 영업이익 = (전체 − 다른 스펙이 남긴 12월 매출총이익·기타비용) = 5,380,000
+    const othersGross = gross - (pnlBefore.mineSales - pnlBefore.mineCost);
+    expect(Number(snap.monthPnl.operatingProfit) - othersGross + pnlBefore.other).toBe(5380000);
+    expect(Number(snap.status.finance.receivable)).toBe(nowBalance.receivable);
+    expect(Number(snap.status.finance.payable)).toBe(nowBalance.payable);
+    // 제품·거래처 표가 채워진 보고서도 390 폭을 넘지 않는다(앞선 390 스펙은 매출이 없을 때라 이 표들이 없었다)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(page.getByTestId("ai-item-FG-001")).toBeVisible();
+    await expect(page.getByTestId("ai-partners")).toBeVisible();
+    await expect(page.getByTestId("ai-shortage")).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await page.setViewportSize(DESK);
+    // 현황판 AI 요약도 버튼으로 만든다
+    await page.goto("/dashboard");
+    const aiPanel = page.getByTestId("panel-ai-summary");
+    await aiPanel.getByTestId("ai-summary-generate").click();
+    await expect(aiPanel.getByTestId("ai-generated-at")).toContainText("2026. 12. 09. 09:00");
+    await expect(aiPanel.getByTestId("ai-narrative")).toContainText("[모의 AI 응답]");
+    await expectNoHorizontalOverflow(page);
   } finally {
     await e2eQuery("delete from period_cost_input where label = $1", [NOTE]);
     await e2eQuery("update purchase_order set status = 'cancelled', cancelled_at = now() where note = $1 and status = 'open'", [NOTE]);

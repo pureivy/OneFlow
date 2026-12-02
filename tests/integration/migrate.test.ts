@@ -8,11 +8,12 @@ import { testDb } from "../helpers/db";
 import { testDatabaseUrl } from "../helpers/env";
 
 /**
- * 지금까지의 마이그레이션이 만드는 테이블 전체(CLAUDE.md "테이블 목록"의 M0~M11 분. ai_report 는 M12).
+ * 지금까지의 마이그레이션이 만드는 테이블 전체(CLAUDE.md "테이블 목록"의 M0~M12 전부).
  * 정확히 이 집합이어야 한다. 표에 없는 테이블이 끼어들면 실패한다.
  */
 const TABLES = [
-  // master.ts · system.ts (M0)
+  // master.ts · system.ts (M0, ai_report 는 M12)
+  "ai_report",
   "app_setting",
   "app_user",
   "attachment",

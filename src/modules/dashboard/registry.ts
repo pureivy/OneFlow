@@ -1,4 +1,5 @@
 import { accountPanel } from "./panels/account";
+import { aiSummaryPanel } from "./panels/ai-summary";
 import { attentionPanel } from "./panels/attention";
 import { financeTrendPanel } from "./panels/finance-trend";
 import { highlightsPanel } from "./panels/highlights";
@@ -31,6 +32,7 @@ export const DASHBOARD_PANELS: readonly DashboardPanel[] = [
   ordersPanel, // M5 발주
   shippingPanel, // M9 출고 · M10 매출·미수금·미지급금
   financeTrendPanel, // M11 손익·매출·발주 금액 추이(현황판 v4)
+  aiSummaryPanel, // M12 AI 요약(저장된 것만 읽는다)
   risksPanel, // M9 납기 지연·재고 부족
   productionPanel, // M6 생산계획
   productionResultsPanel, // M7 생산 계획 대비 실적

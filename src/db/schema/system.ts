@@ -1,5 +1,8 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
+  check,
+  date,
   index,
   integer,
   jsonb,
@@ -7,6 +10,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { appUser, employee } from "./master";
 
@@ -88,4 +92,53 @@ export const docSequence = pgTable(
     lastNo: integer("last_no").notNull(),
   },
   (t) => [primaryKey({ columns: [t.prefix, t.period] })],
+);
+
+/** AI 보고의 종류. dashboard 는 현황판 "AI 요약". */
+export const AI_REPORT_KINDS = ["daily", "weekly", "monthly", "dashboard"] as const;
+export type AiReportKind = (typeof AI_REPORT_KINDS)[number];
+
+/** 서술의 출처. template = 모델 호출에 실패해 스냅샷 숫자로 만든 기본 양식. */
+export const AI_REPORT_SOURCES = ["ai", "template"] as const;
+export type AiReportSource = (typeof AI_REPORT_SOURCES)[number];
+
+/**
+ * AI 보고(M12). (종류, 기간 시작일)당 1행이고 다시 생성하면 그 행을 갱신한다(이력은 audit_log).
+ * - period_start: daily·dashboard = 그 날짜, weekly = 그 주 월요일, monthly = 그 달 1일.
+ * - snapshot: 숫자의 원본. 화면의 숫자 표는 모델 출력이 아니라 이것으로 그린다.
+ * - narrative: 서술(순수 텍스트). source = 'ai' 면 모델이 쓴 것, 'template' 이면 코드가 만든 기본 양식.
+ * - failure_reason: template 일 때만, 그리고 반드시 있다(화면에 사유를 보여 준다).
+ * - model: 호출한(시도한) 모델 이름. ai 면 필수.
+ */
+export const aiReport = pgTable(
+  "ai_report",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    kind: text("kind").$type<AiReportKind>().notNull(),
+    periodStart: date("period_start", { mode: "string" }).notNull(),
+    snapshot: jsonb("snapshot").notNull(),
+    narrative: text("narrative").notNull(),
+    source: text("source").$type<AiReportSource>().notNull(),
+    failureReason: text("failure_reason"),
+    model: text("model"),
+    generatedBy: integer("generated_by")
+      .notNull()
+      .references(() => appUser.id),
+    generatedAt: timestamp("generated_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("ai_report_kind_period_uq").on(t.kind, t.periodStart),
+    check("ai_report_kind_check", sql`${t.kind} in ('daily','weekly','monthly','dashboard')`),
+    check("ai_report_source_check", sql`${t.source} in ('ai','template')`),
+    check(
+      "ai_report_period_start_check",
+      sql`(${t.kind} <> 'weekly' or extract(isodow from ${t.periodStart}) = 1) and (${t.kind} <> 'monthly' or extract(day from ${t.periodStart}) = 1)`,
+    ),
+    check("ai_report_snapshot_check", sql`jsonb_typeof(${t.snapshot}) = 'object'`),
+    check("ai_report_narrative_check", sql`btrim(${t.narrative}) <> ''`),
+    check(
+      "ai_report_failure_check",
+      sql`(${t.source} = 'ai' and ${t.failureReason} is null and ${t.model} is not null) or (${t.source} = 'template' and ${t.failureReason} is not null and btrim(${t.failureReason}) <> '')`,
+    ),
+  ],
 );

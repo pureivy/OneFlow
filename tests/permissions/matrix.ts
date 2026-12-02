@@ -140,6 +140,11 @@ export const HANDLER_MATRIX: Record<string, HandlerRule> = {
     sample: "/api/export/sales",
     expect: row<number>({ anon: 401, office: 200, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
   },
+  // M12 경영 질의응답: report.view + view_amount(대표, 관리·영업). 표에서는 본문 없이 POST 한다 — 권한을 통과하면 본문 오류 400
+  // (모델을 부르지 않는다). 순서는 401 → 403 → 400. 실제 문답은 tests/e2e/ai-report.desktop.spec.ts 가 fake 어댑터로 본다.
+  "POST /api/ai/chat": {
+    expect: row<number>({ anon: 401, office: 400, floor: 403, "manager:production": 403, "manager:logistics": 403, "staff:production": 403, "staff:logistics": 403 }),
+  },
   "GET /api/files/[...key]": { sample: "/api/files/none/00000000-0000-4000-8000-000000000000.png", expect: row<number>({ anon: 401, office: 404, floor: 404 }) },
 };
 
@@ -209,6 +214,9 @@ const PRODUCTION_PLAN = row<ActionOutcome>({
 
 const PURCHASE_EDIT = row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:admin(일반)": "pass", "staff:admin": "pass", "manager:production": "pass", "staff:production": "pass", "manager:logistics": "pass", "staff:logistics": "pass" });
 const FINANCE_EDIT = row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:admin(일반)": "pass", "staff:admin": "pass" });
+
+/** AI 보고 생성(M12) = report.view + view_amount: 대표, 관리·영업 부서장·직원(+시스템 관리자). 빈 입력이면 zod 에서 끝나 모델을 부르지 않는다. */
+const AI_REPORT = row<ActionOutcome>({ anon: "→/login", office: "pass", floor: "forbidden", "manager:production": "forbidden", "manager:logistics": "forbidden", "staff:production": "forbidden", "staff:logistics": "forbidden" });
 
 /** 키는 "프로젝트 루트 기준 파일 경로#함수 이름" */
 export const ACTION_MATRIX: Record<string, ActionRule> = {
@@ -429,6 +437,7 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   // M11 월 손익의 기타비용 입력·삭제 = finance.edit
   "src/modules/reports/actions.ts#savePeriodCostAction": { expect: FINANCE_EDIT },
   "src/modules/reports/actions.ts#deletePeriodCostAction": { expect: FINANCE_EDIT },
+  "src/modules/ai/actions.ts#generateAiReportAction": { expect: AI_REPORT },
   // M11 가져오기(품목·거래처·기초재고 CSV) = import.run(대표, 관리 부서장, 시스템 관리자 — master.edit 와 같은 범위)
   "src/modules/master/import-actions.ts#importCsvAction": { expect: MASTER_EDIT },
 };

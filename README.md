@@ -64,6 +64,14 @@ DB를 지우는 명령은 접속 호스트가 localhost이고 DB 이름이 `onef
 - 종단 시나리오 E2E(`tests/e2e/full-flow.spec.ts`, docs/plan.md 5절 1~8번)는 전체 E2E 의 맨 마지막에 돈다. 따로 돌릴 때: `pnpm test:e2e --project=full-flow --no-deps`.
 - 규칙·잠금 순서·알려진 한계는 `CLAUDE.md`의 "출고·물류" 절.
 
+## AI 보고 (M12)
+
+- `보고`(/reports)의 "AI 보고" 탭: 일·주·월 보고를 버튼으로 만든다. 숫자 표는 그 시점의 집계(스냅샷)를 코드가 그리고, AI 는 그 숫자를 보고 서술만 쓴다. "질의응답" 탭은 오늘 기준 숫자를 근거로 질문에 답한다(대화는 저장하지 않는다). 현황판의 "AI 요약" 패널도 버튼으로만 만든다. 금액 권한자(대표·관리·영업)만 쓴다.
+- AI 는 **이 Mac 에 로그인된 Anthropic 구독의 Claude Code CLI**(`claude`)를 서버가 실행해서 부른다. API 키·SDK 를 쓰지 않는다. 그래서 ① 서버를 띄운 macOS 사용자 계정으로 `claude`에 로그인돼 있어야 하고 ② 구독 사용 한도를 Claude Code 와 함께 쓴다.
+- 호출이 실패하면(로그인 없음·한도·시간 초과) 같은 숫자로 만든 "기본 양식" 보고가 실패 사유와 함께 저장된다.
+- 설정(`.env.local`, 설명은 `.env.example`): `AI_MODE`(`cli` 기본 · `fake` 모의 응답 · `off` 끔), `AI_MODEL`(기본 `sonnet`), `AI_CLI_PATH`, `AI_TIMEOUT_MS`, `AI_MAX_WAITING`(실행 중인 호출 뒤에서 기다릴 수 있는 요청 수, 기본 2 — 넘으면 "잠시 뒤 다시"). 서버 환경에 `ANTHROPIC_*`·`CLAUDE_CODE_USE_*` 값이 있어도 AI 호출에는 넘기지 않는다(구독 로그인으로만 호출). 테스트와 E2E 는 항상 모의 응답을 쓰고 실제 CLI 를 부르지 않는다. 화면만 볼 때는 `AI_MODE=fake pnpm dev`.
+- 규칙·한계는 `CLAUDE.md`의 "AI 보고" 절.
+
 ## 알려진 한계
 
 - 로컬 운영 중에는 같은 와이파이 안에서만 접속된다.

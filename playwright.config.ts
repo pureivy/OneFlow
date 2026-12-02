@@ -81,6 +81,8 @@ export default defineConfig({
     stderr: "pipe",
     env: {
       E2E: "1",
+      // AI 는 항상 모의 어댑터(M12). .env.local 에 AI_MODE=cli 가 있어도 E2E 가 구독 CLI 를 부르지 않게 고정한다.
+      AI_MODE: "fake",
       DATABASE_URL: e2eDatabaseUrl,
       PORT: String(PORT),
       // 갈래가 있으면 전용 빌드 폴더(next.config.ts 가 읽는다). 없으면 기본 .next.

@@ -71,6 +71,13 @@
       "when": 1796169438297,
       "tag": "0009_m10_m11_finance_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796176112223,
+      "tag": "0010_m12_ai_report",
+      "breakpoints": true
     }
   ]
 }
