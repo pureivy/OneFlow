@@ -296,14 +296,98 @@ test("회사정보: 제품·주요 거래처 탭은 기준정보에서 노출한
   await page.goto("/company?tab=products");
   await expect(page.getByRole("row", { name: /FG-001/ })).toContainText("[샘플] 제품 1 소개 문구");
   await expect(page.getByRole("link", { name: "기준정보 > 품목", exact: true })).toHaveAttribute("href", "/master?tab=items");
+
+  // 제품은 회사소개서 PDF 와 같은 분류 묶음(품목 코드 순으로 분류가 처음 나온 순서)으로 나온다.
+  // 기대값은 화면이 아니라 DB 에서 읽는다(다른 스펙이 노출 품목을 남겨도 맞게).
+  const shown = await e2eQuery<{ code: string; category: string | null }>(
+    `select code, nullif(btrim(coalesce(category, '')), '') as category from item where show_in_brochure and is_active order by code`,
+  );
+  expect(shown.map((r) => r.code)).toEqual(expect.arrayContaining(["FG-001", "FG-002"]));
+  expect(shown.every((r) => r.category !== null)).toBe(true); // 시드의 노출 품목은 모두 분류가 있다("기타" 묶음 없음)
+  const expectedGroups: { category: string; codes: string[] }[] = [];
+  for (const row of shown) {
+    const found = expectedGroups.find((g) => g.category === row.category);
+    if (found) found.codes.push(row.code);
+    else expectedGroups.push({ category: row.category!, codes: [row.code] });
+  }
+  expect(expectedGroups.map((g) => g.category)).toEqual(expect.arrayContaining(["[샘플] 냉동식품", "[샘플] 냉장식품"]));
+  const groups = page.getByTestId("product-group");
+  await expect(groups).toHaveCount(expectedGroups.length);
+  await expect(page.getByTestId("product-group-title")).toHaveText(expectedGroups.map((g) => g.category));
+  await expect(page.getByTestId("product-group-count")).toHaveText(expectedGroups.map((g) => `${g.codes.length}건`));
+  for (const [index, group] of expectedGroups.entries()) {
+    const rows = groups.nth(index).getByRole("row");
+    await expect(rows).toHaveCount(group.codes.length + 1); // 머리글 1줄 + 품목
+    for (const [i, code] of group.codes.entries()) await expect(rows.nth(i + 1)).toContainText(code);
+  }
+  const frozen = page.getByRole("region", { name: "[샘플] 냉동식품", exact: true });
+  await expect(frozen.getByRole("row", { name: /FG-001/ })).toBeVisible();
+  await expect(frozen.getByRole("row", { name: /FG-002/ })).toHaveCount(0);
+  // 사진·소개 문구가 있는 묶음(시드의 두 품목은 문구가 있다)은 소개서에서 1단이라 "2단 목록" 표시가 없다.
+  await expect(frozen.getByTestId("product-group-layout")).toHaveCount(0);
+  await expect(page.getByTestId("company-count")).toHaveText(`${shown.length}건`);
+  await expect(page.getByTestId("product-group-hint")).toContainText("소개서도 이 묶음 순서로 찍힙니다");
+
   const photo = page.getByRole("img", { name: "[샘플] 제품 1 사진" });
   await expect(photo).toBeVisible();
   expect((await page.request.get((await photo.getAttribute("src"))!)).status()).toBe(200);
   await page.getByRole("button", { name: "[샘플] 제품 1", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "제품 사진" }).getByRole("button", { name: "올리기", exact: true })).toBeVisible();
 
+  // 묶음마다 표가 따로여도 같은 열은 같은 자리에서 시작하고 폭이 같다(공통 colgroup. 사진 유무·이름 길이와 무관).
+  const columnBoxes = await page.getByTestId("product-group").evaluateAll((sections) =>
+    sections.map((section) => [...section.querySelectorAll("th")].map((th) => { const box = th.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.width)]; })),
+  );
+  expect(columnBoxes.length).toBeGreaterThanOrEqual(2);
+  expect(columnBoxes[0]).toHaveLength(5);
+  for (const boxes of columnBoxes) expect(boxes).toEqual(columnBoxes[0]);
+
   await page.goto("/company?tab=partners");
   await expect(page.getByRole("row", { name: /C001/ })).toContainText("[샘플] 거래처 A");
   await expect(page.getByRole("row", { name: /V001/ })).toHaveCount(0);
   await expect(page.getByTestId("company-count")).toHaveText("2건");
+});
+
+test("회사정보: 제품 탭 — 분류 없는 품목은 맨 뒤 \"기타\" 묶음이고, 사진·문구가 없는 묶음에는 2단 목록 표시가 붙는다", async ({ page }) => {
+  // 분류 없는 노출 품목 2건(문구·사진 없음)을 이 스펙 동안만 둔다. 코드가 시드 품목보다 앞서도("E2E-…" < "FG-…") "기타"는 맨 뒤다.
+  const CODES = ["E2E-PG-1", "E2E-PG-2"];
+  const cleanup = () => e2eQuery(`delete from item where code = any($1)`, [CODES]);
+  await cleanup();
+  try {
+    await e2eQuery(
+      `insert into item (code, name, item_type, category, unit, spec, show_in_brochure, brochure_text)
+       values ($1, 'E2E 묶음 제품 1', 'finished', null, '개', '100 g', true, null), ($2, 'E2E 묶음 제품 2', 'finished', '   ', '개', null, true, '  ')`,
+      CODES,
+    );
+    const shown = await e2eQuery<{ code: string; category: string | null }>(
+      `select code, nullif(btrim(coalesce(category, '')), '') as category from item where show_in_brochure and is_active order by code`,
+    );
+    const named = [...new Set(shown.filter((r) => r.category !== null && r.category !== "기타").map((r) => r.category!))];
+    const otherCodes = shown.filter((r) => r.category === null || r.category === "기타").map((r) => r.code);
+    expect(named.length).toBeGreaterThan(0); // 시드의 분류 있는 품목과 섞여야 "기타"가 생긴다
+    expect(otherCodes).toEqual(expect.arrayContaining(CODES));
+
+    await login(page, "ceo");
+    await page.goto("/company?tab=products");
+    await expect(page.getByTestId("product-group-title")).toHaveText([...named, "기타"]);
+    await expect(page.getByTestId("company-count")).toHaveText(`${shown.length}건`);
+    const other = page.getByTestId("product-group").last();
+    await expect(other.getByTestId("product-group-count")).toHaveText(`${otherCodes.length}건`);
+    const rows = other.getByRole("row");
+    await expect(rows).toHaveCount(otherCodes.length + 1);
+    for (const [i, code] of otherCodes.entries()) await expect(rows.nth(i + 1)).toContainText(code);
+    // 2건 모두 사진·문구가 없다(공백뿐인 문구도 없는 것) → 소개서에서 2단. 표시는 이 묶음에만 붙는다.
+    await expect(page.getByTestId("product-group-layout")).toHaveCount(1);
+    await expect(other.getByTestId("product-group-layout")).toHaveText("소개서: 2단 목록");
+    await expect(page.getByTestId("product-group-hint")).toContainText("2단");
+
+    // 묶음 안에서도 행의 동작은 그대로다: 행(버튼이 아닌 칸)을 누르면 그 품목의 사진 패널이 열린다.
+    await other.getByRole("row", { name: /E2E-PG-1/ }).getByRole("cell", { name: "100 g", exact: true }).click();
+    const panel = page.getByRole("dialog", { name: "제품 사진" });
+    await expect(panel).toContainText("E2E-PG-1 · E2E 묶음 제품 1");
+    await expect(panel).toContainText("적은 문구가 없습니다.");
+    await expect(panel.getByRole("button", { name: "올리기", exact: true })).toBeVisible();
+  } finally {
+    await cleanup();
+  }
 });
