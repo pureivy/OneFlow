@@ -4,8 +4,8 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
  * PDF 텍스트 추출 도우미(통합 테스트 전용. 테스트 파일이 아니다).
  * 서버에서 렌더한 PDF 를 pdfjs-dist 로 다시 읽어 글자가 그대로 나오는지 확인할 때 쓴다.
  */
-/** x: 조각의 왼쪽 끝, width: 조각의 폭(둘 다 pt) */
-export type TextRun = { str: string; fontName: string; x: number; width: number };
+/** x: 조각의 왼쪽 끝, width: 조각의 폭, y: 글자 기준선의 높이(모두 pt. y 는 쪽 아래가 0 이라 위에 찍힌 글일수록 크다) */
+export type TextRun = { str: string; fontName: string; x: number; y: number; width: number };
 
 /** 줄바꿈·쪽 넘김으로 문장이 잘리므로 공백을 모두 지우고 NFC 로 맞춘 뒤 비교한다. */
 export function squash(text: string): string {
@@ -36,7 +36,7 @@ export async function extractPages(pdf: Uint8Array): Promise<TextRun[][]> {
       const runs: TextRun[] = [];
       for (const item of content.items) {
         if ("str" in item) {
-          runs.push({ str: item.str, fontName: item.fontName, x: Number(item.transform[4]), width: item.width });
+          runs.push({ str: item.str, fontName: item.fontName, x: Number(item.transform[4]), y: Number(item.transform[5]), width: item.width });
         }
       }
       pages.push(runs);

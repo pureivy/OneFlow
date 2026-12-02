@@ -59,7 +59,11 @@ describe("기본 시드: 회사정보", () => {
     expect(data.intellectualProperties.map((i) => [i.type, i.status])).toEqual([["상표", "출원"], ["특허", "등록"]]);
     expect(data.exhibitions.map((e) => e.place)).toEqual(["국내", "해외 · [샘플] 도시"]);
     expect(data.exports).toEqual([]);
-    expect(data.products.map((p) => p.name)).toEqual(["[샘플] 제품 1", "[샘플] 제품 2"]);
+    // 제품은 분류별 묶음이다(기본 시드의 두 제품은 분류가 다르다. 묶음 순서 = 품목 코드 순)
+    expect(data.productGroups.map((g) => [g.category, g.products.map((p) => p.name)])).toEqual([
+      ["[샘플] 냉동식품", ["[샘플] 제품 1"]],
+      ["[샘플] 냉장식품", ["[샘플] 제품 2"]],
+    ]);
     expect(data.partners).toEqual([
       { region: "국내", names: ["[샘플] 거래처 A"] },
       { region: "해외", names: ["[샘플] 해외 거래처 B"] },
@@ -96,7 +100,7 @@ describe("기본 시드: 회사정보", () => {
 
     const data = await getBrochureData({ asOf: TEST_SEED.startedOn, canViewAmount: false }, db);
     const images = await loadBrochureImages(data);
-    expect(Object.keys(images).sort()).toEqual([data.logo!.storageKey, data.products[0].photo!.storageKey].sort());
+    expect(Object.keys(images).sort()).toEqual([data.logo!.storageKey, data.productGroups[0].products[0].photo!.storageKey].sort());
     const withImages = await renderCompanyProfilePdf(data, images);
     const withoutImages = await renderCompanyProfilePdf(data, {});
     expect(withImages.length).toBeGreaterThan(withoutImages.length);

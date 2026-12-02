@@ -262,7 +262,7 @@ export type ExportFormOptions = Awaited<ReturnType<typeof listExportFormOptions>
  */
 export async function listBrochureItems(db: DbOrTx = getDb()) {
   const rows = await db
-    .select({ id: item.id, code: item.code, name: item.name, spec: item.spec, unit: item.unit, brochureText: item.brochureText })
+    .select({ id: item.id, code: item.code, name: item.name, spec: item.spec, category: item.category, unit: item.unit, brochureText: item.brochureText })
     .from(item)
     .where(and(eq(item.showInBrochure, true), eq(item.isActive, true)))
     .orderBy(asc(item.code));

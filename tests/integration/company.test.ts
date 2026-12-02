@@ -408,7 +408,7 @@ describe("회사소개서 데이터 조립", () => {
     expect(data.companyName).toBe("(주)알앤알코리아");
     expect(data.asOf).toBe(TODAY);
     expect(data.overview).toEqual([{ label: "회사명", value: "(주)알앤알코리아" }]);
-    expect(data.products).toEqual([{ name: "[샘플] 노출 제품", spec: "1kg", text: "[샘플] 소개 문구", photo: null }]);
+    expect(data.productGroups.flatMap((g) => g.products)).toEqual([{ name: "[샘플] 노출 제품", spec: "1kg", text: "[샘플] 소개 문구", photo: null }]);
     expect(data.partners).toEqual([
       { region: "국내", names: ["[샘플] 국내 거래처"] },
       { region: "해외", names: ["[샘플] 해외 거래처"] },
@@ -546,11 +546,11 @@ describe("파일 업로드와 /api/files 접근 권한", () => {
     expect((await testDb().select().from(item).where(eq(item.id, product.id)))[0]).toEqual(product);
     expect(await audits("item")).toHaveLength(0);
     const data = await getBrochureData({ asOf: TODAY, canViewAmount: false }, testDb());
-    expect(data.products).toEqual([{ name: "[샘플] 사진 올릴 제품", spec: null, text: null, photo: { storageKey: photo.storageKey } }]);
+    expect(data.productGroups.flatMap((g) => g.products)).toEqual([{ name: "[샘플] 사진 올릴 제품", spec: null, text: null, photo: { storageKey: photo.storageKey } }]);
     expect((await profilePdf()).status).toBe(200);
 
     expect(await removeItemPhotoAction(null, form({ id: String(product.id) }))).toMatchObject({ ok: true });
-    expect((await getBrochureData({ asOf: TODAY, canViewAmount: false }, testDb())).products[0].photo).toBeNull();
+    expect((await getBrochureData({ asOf: TODAY, canViewAmount: false }, testDb())).productGroups[0].products[0].photo).toBeNull();
   });
 
   it("회사소개서의 조직 및 부서별 담당자: 조직도의 현재 배정에서 오고, 공석·중지·끝난 배정은 빠지며, 설정으로 끌 수 있다", async () => {

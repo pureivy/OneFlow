@@ -5,6 +5,7 @@ import { getFile, sniffFileType } from "@/lib/storage";
 import { getSetting } from "@/lib/settings";
 import { PARTNER_REGION_LABELS } from "@/modules/master/labels";
 import { getOrgChart } from "@/modules/org/position-queries";
+import { groupByBrochureCategory } from "./brochure-groups";
 import {
   getCompanyProfile,
   listBrochureItems,
@@ -27,10 +28,13 @@ import { IP_STATUS_LABELS, IP_TYPE_LABELS } from "./validators";
  * - 조직(부서·직무·현재 담당자)은 별도 입력이 없다. 조직도(getOrgChart)에서 그대로 읽고, 공석 직무와 사용 중지 부서·직무는 뺀다.
  *   담는 것은 부서·직무·이름·직위뿐이다(직원의 전화·이메일은 밖으로 나가는 문서에 넣지 않는다).
  *   `app_setting.brochure_include_org` 가 false 면 구역을 통째로 뺀다(기본 포함).
+ * - 제품은 분류(item.category)별 묶음으로 담는다. 묶는 규칙은 brochure-groups.ts 의 groupByBrochureCategory.
  * - 그림은 저장소 키만 담는다. 파일 읽기는 loadBrochureImages 가 한다.
  * - 표시용 글자(날짜·구분 이름)는 여기서 만든다. 렌더러는 받은 글자를 그대로 찍는다.
  */
 export type BrochureImageRef = { storageKey: string };
+
+export type BrochureProduct = { name: string; spec: string | null; text: string | null; photo: BrochureImageRef | null };
 
 export type BrochureData = {
   companyName: string;
@@ -51,11 +55,17 @@ export type BrochureData = {
   exports: { period: string; country: string | null; product: string | null; partner: string | null; amount: string | null }[];
   /** 수출 실적에 금액 열을 찍을지(금액 권한이 있고 금액이 하나라도 있을 때) */
   showExportAmount: boolean;
-  products: { name: string; spec: string | null; text: string | null; photo: BrochureImageRef | null }[];
+  /**
+   * 제품 소개: 분류별 묶음(순서 = 품목 코드 순으로 훑을 때 그 분류가 처음 나온 순서, 묶음 안은 코드 순).
+   * category 가 null 인 묶음은 "분류가 하나도 없을 때"의 묶음 1개뿐이고 소제목 없이 찍는다.
+   */
+  productGroups: { category: string | null; products: BrochureProduct[] }[];
   partners: { region: string; names: string[] }[];
   /** 조직 및 부서별 담당자. role 은 부서장 직무일 때 "부서장" */
   organization: { department: string; position: string; role: string | null; holder: string; jobTitle: string | null }[];
 };
+
+export { BROCHURE_OTHER_CATEGORY, groupByBrochureCategory } from "./brochure-groups";
 
 /** 회사소개서에 조직(부서별 담당자) 구역을 넣을지. 값이 없으면 넣는다. */
 export const BROCHURE_INCLUDE_ORG_KEY = "brochure_include_org";
@@ -181,11 +191,14 @@ export async function getBrochureData(options: { asOf: string; canViewAmount: bo
       amount: formatExportAmount(r.amount, r.currency, r.amountKrw),
     })),
     showExportAmount: canViewAmount && shownExports.some((r) => r.amount !== null),
-    products: items.map((r) => ({
-      name: r.name,
-      spec: r.spec,
-      text: r.brochureText,
-      photo: r.photo ? { storageKey: r.photo.storageKey } : null,
+    productGroups: groupByBrochureCategory(items).map((group) => ({
+      category: group.category,
+      products: group.items.map((r) => ({
+        name: r.name,
+        spec: r.spec,
+        text: r.brochureText,
+        photo: r.photo ? { storageKey: r.photo.storageKey } : null,
+      })),
     })),
     partners: partnerGroups,
     organization,
@@ -199,7 +212,7 @@ const IMAGE_FORMATS: Partial<Record<FileMime, "png" | "jpg">> = { "image/png": "
 
 /** 소개서에 쓰인 그림 파일을 읽는다. 파일이 없거나 그림이 아니면 건너뛴다(그 그림만 빠지고 소개서는 만들어진다). */
 export async function loadBrochureImages(data: BrochureData): Promise<BrochureImages> {
-  const keys = [data.logo, ...data.products.map((p) => p.photo)].filter((ref): ref is BrochureImageRef => ref !== null).map((ref) => ref.storageKey);
+  const keys = [data.logo, ...data.productGroups.flatMap((group) => group.products.map((p) => p.photo))].filter((ref): ref is BrochureImageRef => ref !== null).map((ref) => ref.storageKey);
   const out: BrochureImages = {};
   for (const key of new Set(keys)) {
     const bytes = await getFile(key);

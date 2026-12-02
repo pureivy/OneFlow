@@ -299,10 +299,22 @@ describe("회사 자료 가져오기", () => {
     expect(amounts).toContain("2022년 KRW 524,340");
     expect(data.exhibitions).toHaveLength(0);
     // 제품 구역: 45건이 소개서 순서(임시 코드 순)대로, 이름·규격(중량)·맛 설명만. 사진은 없다
-    expect(data.products).toHaveLength(45);
-    expect(data.products.map((p) => p.name)).toEqual(DOC_PRODUCTS.map((p) => p.name));
-    expect(data.products[0]).toEqual({ name: "커피콩빵", spec: "90 g / 450 g", text: "기분 좋은 커피향이 입안 가득 퍼지는 맛", photo: null });
-    expect(data.products.every((p) => p.photo === null)).toBe(true);
+    // 자료의 구역 제목(분류)별 묶음 7개로 나가고, 묶음을 이어 붙이면 소개서 순서 그대로다(자료의 분류는 코드상 이어져 있다)
+    const brochureProducts = data.productGroups.flatMap((g) => g.products);
+    expect(brochureProducts).toHaveLength(45);
+    expect(brochureProducts.map((p) => p.name)).toEqual(DOC_PRODUCTS.map((p) => p.name));
+    expect(brochureProducts[0]).toEqual({ name: "커피콩빵", spec: "90 g / 450 g", text: "기분 좋은 커피향이 입안 가득 퍼지는 맛", photo: null });
+    expect(brochureProducts.every((p) => p.photo === null)).toBe(true);
+    expect(data.productGroups.map((g) => [g.category, g.products.length])).toEqual([
+      ["알앤알 커피콩빵", 4],
+      ["하루단백 커피콩빵", 2],
+      ["알앤알 커피콩빵 반죽", 6],
+      ["알앤알 디저트 반죽", 5],
+      ["알앤알 구황작물빵", 6],
+      ["꼬소당 쌀땅콩빵", 1],
+      ["완/반제 디저트류", 21],
+    ]);
+    expect(data.productGroups.map((g) => g.category)).toEqual([...new Set(DOC_PRODUCTS.map((p) => p.category))]);
     expect(data.partners).toHaveLength(0);
     expect(data.organization).toHaveLength(0);
     expect(data.logo).toBeNull();
@@ -329,6 +341,13 @@ describe("회사 자료 가져오기", () => {
       expect(text).not.toContain("샘플");
       // 제품 구역: 45건의 이름·중량과 맛 설명(있는 것)이 찍힌다. 임시 코드·비고는 찍히지 않는다
       expect(text).toContain(squash("제품 소개"));
+      // 분류 소제목 7개가 자료의 순서대로 찍힌다(1건짜리 묶음 "꼬소당 쌀땅콩빵"도)
+      const categories = [...new Set(DOC_PRODUCTS.map((p) => p.category))];
+      expect(categories).toHaveLength(7);
+      const productsFrom = text.indexOf(squash("제품 소개"));
+      const titleAt = categories.map((c) => text.indexOf(squash(c), productsFrom));
+      expect(titleAt.every((at) => at > productsFrom)).toBe(true);
+      expect(titleAt).toEqual([...titleAt].sort((a, b) => a - b));
       for (const p of DOC_PRODUCTS) {
         expect(text).toContain(squash(p.name));
         expect(text).toContain(squash(p.spec));
