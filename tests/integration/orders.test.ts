@@ -4,6 +4,7 @@ import {
   appUser,
   auditLog,
   bom,
+  department,
   item,
   lot,
   notification,
@@ -718,6 +719,14 @@ describe("발주(M5)", () => {
       expect(sent.map((n) => n.loginId).sort()).toEqual(["S2001", "S2002", "S3001"]);
       expect(sent[0].title).toBe("발주 취소: SO-2612-0001 ([샘플] 거래처 A)");
       expect(JSON.stringify(sent)).not.toMatch(/29,?000|30,?000/);
+    });
+
+    it("영업·물류 부서(물류를 맡는 영업 부서)의 부서장도 물류 부서장으로 받는다. 영업 부서장은 받지 않는다", async () => {
+      // 실제 조직: 물류 부서가 없고 영업관리 온라인팀(영업·물류)이 물류를 맡는다
+      await testDb().update(department).set({ function: "sales_logistics" }).where(eq(department.code, "D30"));
+      const a = await order("300");
+      await changeQty(a.id, a.lines[0], "320", "[테스트] 증량");
+      expect((await recipients()).map((n) => n.loginId)).toEqual(["S3001"]);
     });
 
     it("바꾼 본인에게는 보내지 않는다", async () => {

@@ -9,11 +9,11 @@ import {
   salesOrder,
   salesOrderChange,
   salesOrderLine,
-  type DepartmentFunction,
   type SalesOrderChangeType,
   type SalesOrderStatus,
 } from "@/db/schema";
 import { writeAudit } from "@/lib/audit";
+import { functionsGranting, type BaseDepartmentFunction } from "@/lib/authz";
 import type { Tx } from "@/lib/db";
 import { dec, formatQty, toAmount, toQty } from "@/lib/decimal";
 import { nextDocNo } from "@/lib/docno";
@@ -485,13 +485,13 @@ export async function recomputeOrderClosure(tx: Tx, args: { orderId: number; act
 
 // ───────────────────────── 알림 ─────────────────────────
 
-/** 그 기능(생산·물류)을 가진 사용 중 부서의 부서장 직무 */
-async function headPositionIds(tx: Tx, fn: DepartmentFunction): Promise<number[]> {
+/** 그 기능(생산·물류)을 가진 사용 중 부서의 부서장 직무. 합친 기능(영업·물류 — 물류를 맡는 영업 부서)의 부서도 든다. */
+async function headPositionIds(tx: Tx, fn: BaseDepartmentFunction): Promise<number[]> {
   const rows = await tx
     .select({ id: position.id })
     .from(position)
     .innerJoin(department, eq(department.id, position.departmentId))
-    .where(and(eq(department.function, fn), eq(department.isActive, true), eq(position.isHead, true), eq(position.isActive, true)))
+    .where(and(inArray(department.function, functionsGranting(fn)), eq(department.isActive, true), eq(position.isHead, true), eq(position.isActive, true)))
     .orderBy(asc(position.id));
   return rows.map((r) => r.id);
 }

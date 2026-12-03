@@ -10,17 +10,23 @@ import {
   certification,
   companyHistory,
   companyProfile,
+  department,
+  employee,
   exhibition,
   exportRecord,
   intellectualProperty,
   item,
   itemBarcode,
   partner,
+  position,
+  positionAssignment,
 } from "@/db/schema";
-import { SEED_ITEMS } from "@/db/seed/base";
+import { SEED_DEPARTMENTS, SEED_EMPLOYEES, SEED_ITEMS, SEED_POSITIONS } from "@/db/seed/base";
 import {
+  DOC_CEO,
   DOC_CERTIFICATIONS,
   DOC_COMPANY_PROFILE,
+  DOC_DEPARTMENTS,
   DOC_EXPORT_RECORDS,
   DOC_HISTORY,
   DOC_INTELLECTUAL_PROPERTIES,
@@ -29,6 +35,9 @@ import {
   docProductInput,
   docProductMarker,
   docProductNote,
+  docEmployeeMarker,
+  docEmployeeNo,
+  docPositionCode,
   docProductPhotoFile,
   importCompanyDocs,
 } from "@/db/seed/company-docs";
@@ -40,6 +49,9 @@ import { BROCHURE_PHOTO_KIND, CERTIFICATE_KIND, LOGO_OWNER } from "@/modules/com
 import { setBrochureIncludeOrg } from "@/modules/company/service";
 import { saveItem } from "@/modules/inventory/service";
 import { itemSchema } from "@/modules/inventory/validators";
+import { listFloorWorkers } from "@/modules/org/floor-auth";
+import { getOrgChart } from "@/modules/org/position-queries";
+import { employeeSchema } from "@/modules/org/validators";
 import { renderCompanyProfilePdf } from "@/pdf/CompanyProfile";
 import { resetAndSeed, testDb } from "../helpers/db";
 import { pdfText, squash } from "./pdf-text";
@@ -168,6 +180,38 @@ describe("회사 자료 가져오기", () => {
     expect(docProductNote(DOC_PRODUCTS[28])).toContain("분류는 추정");
   });
 
+  it("조직 21명: 표식·임시 사번·직무 코드가 겹치지 않고, 기본 시드의 키와도 겹치지 않는다. 화면의 직원 스키마를 그대로 통과한다", () => {
+    const members = [DOC_CEO, ...DOC_DEPARTMENTS.flatMap((d) => d.members)];
+    expect(members).toHaveLength(21);
+    expect(members.map((m) => m.no)).toEqual(Array.from({ length: 21 }, (_, i) => i));
+    expect(new Set(members.map((m) => m.name)).size).toBe(21);
+    expect(docEmployeeNo(0)).toBe("TMP-E00");
+    expect(docEmployeeMarker(5)).toBe("[자료 조직도 05]");
+    for (const m of members) {
+      const input = employeeSchema.parse({ employeeNo: docEmployeeNo(m.no), name: m.name, jobTitle: m.jobTitle, note: docEmployeeMarker(m.no) });
+      expect(input).toMatchObject({ employeeNo: docEmployeeNo(m.no), name: m.name, jobTitle: m.jobTitle });
+    }
+    // 부서마다 부서장 직무가 정확히 하나이고 맨 앞이다. 직무 코드는 부서 안에서 00, 01, … 로 겹치지 않는다
+    for (const d of DOC_DEPARTMENTS) {
+      expect(d.members.filter((m) => m.head).length, d.name).toBe(1);
+      expect(d.members[0].head, d.name).toBe(true);
+    }
+    const positionCodes = DOC_DEPARTMENTS.flatMap((d) => d.members.map((_, i) => docPositionCode(d.code, i)));
+    expect(new Set(positionCodes).size).toBe(20);
+    expect(new Set(DOC_DEPARTMENTS.flatMap((d) => d.members.map((m) => m.position))).size).toBe(20);
+    // 기본 시드는 부서·직무·사번 키로 upsert 하므로, 겹치면 pnpm db:seed 가 실제 값을 [샘플] 로 덮는다
+    const seedKeys = new Set([...SEED_DEPARTMENTS.map((d) => d.code), ...SEED_POSITIONS.map((p) => p.code), ...SEED_EMPLOYEES.map((e) => e.employeeNo)]);
+    for (const key of [...DOC_DEPARTMENTS.map((d) => d.code), ...positionCodes, ...members.map((m) => docEmployeeNo(m.no))]) expect(seedKeys.has(key), key).toBe(false);
+    // 물류는 영업관리 온라인이 맡는다(사용자 결정): 영업·물류 기능은 온라인 하나, 물류만인 부서는 없다
+    expect(DOC_DEPARTMENTS.map((d) => [d.name, d.function])).toEqual([
+      ["기업부설연구소", "other"],
+      ["경영지원", "admin"],
+      ["영업관리(온라인)", "sales_logistics"],
+      ["영업관리(오프라인)", "sales"],
+      ["생산관리", "production"],
+    ]);
+  });
+
   it("수출 금액 표기: 외화 줄은 문서의 원화 금액을 괄호로 함께, 원화가 없으면 외화만, 원화 줄은 한 번만", () => {
     expect(formatExportAmount("1315.87", "USD", "1748000.00")).toBe("USD 1,315.87 (KRW 1,748,000)");
     expect(formatExportAmount("165.00", "USD", null)).toBe("USD 165");
@@ -191,6 +235,12 @@ describe("회사 자료 가져오기", () => {
       productPhotos: 0,
       sampleLogoRemoved: true,
       organization: "off",
+      departments: 5,
+      employees: 21,
+      positions: 20,
+      assignments: 20,
+      skippedEmployees: [],
+      skippedAssignments: [],
     });
     expect(r.missingFiles).toHaveLength(DOC_CERTIFICATIONS.length - withFile.length);
     // 제품 사진 폴더가 아직 없다: 45건 모두 "사진 파일 없음"으로 알린다(사진 없이도 품목은 들어간다)
@@ -337,6 +387,72 @@ describe("회사 자료 가져오기", () => {
     expect(await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "partner"), eq(auditLog.action, "update")))).toHaveLength(2);
   });
 
+  it("조직: 부서 5·직원 21·직무 20 이 조직도대로 들어가고, 계정·PIN 은 만들지 않는다. [샘플] 조직은 그대로다", async () => {
+    const db = testDb();
+    const depts = await db.select().from(department).where(like(department.code, "R%")).orderBy(asc(department.sortOrder));
+    expect(depts.map((d) => [d.code, d.name, d.function, d.isActive])).toEqual(DOC_DEPARTMENTS.map((d) => [d.code, d.name, d.function, true]));
+    const people = await db.select().from(employee).where(like(employee.note, "[자료 조직도 %")).orderBy(asc(employee.employeeNo));
+    expect(people).toHaveLength(21);
+    expect(people.every((p) => p.hiredOn === null && p.phone === null && p.email === null && p.pinHash === null && p.status === "active")).toBe(true);
+    const ceoRow = people.find((p) => p.employeeNo === "TMP-E00")!;
+    expect(ceoRow).toMatchObject({ name: "최지훈", jobTitle: "대표이사", departmentId: null, isFieldWorker: false });
+    // 현장 작업자는 생산관리 사원 7명. PIN 이 없어 패드 타일에는 아직 나오지 않는다
+    expect(people.filter((p) => p.isFieldWorker).map((p) => p.name)).toEqual(["공미령", "강인숙", "황인순", "최경숙", "최경희", "강준철", "이정길"]);
+    expect((await listFloorWorkers(db)).some((w) => people.some((p) => p.id === w.id))).toBe(false);
+    // 로그인 계정이 하나도 없다(실제 사번을 정한 뒤 발급)
+    const accounts = await db.select({ employeeId: appUser.employeeId }).from(appUser);
+    expect(accounts.some((a) => people.some((p) => p.id === a.employeeId))).toBe(false);
+
+    // 조직도: 부서장과 담당자가 자료대로
+    const chart = (await getOrgChart({}, db)).filter((d) => d.code.startsWith("R"));
+    expect(chart.map((d) => [d.name, d.headName])).toEqual([
+      ["기업부설연구소", "전용진"],
+      ["경영지원", "전규진"],
+      ["영업관리(온라인)", "고종석"],
+      ["영업관리(오프라인)", "장정호"],
+      ["생산관리", "박신자"],
+    ]);
+    for (const [i, d] of chart.entries()) {
+      expect(d.positions.map((p) => [p.name, p.holder?.name, p.holder?.jobTitle, p.holder?.startedOn]), d.name).toEqual(
+        DOC_DEPARTMENTS[i].members.map((m) => [m.position, m.name, m.jobTitle, "2026-12-02"]),
+      );
+    }
+
+    // [샘플] 부서·직원은 이름·기능·사용 여부가 그대로다(정리는 운영 시작 때 정하기로 보류)
+    const samples = await db.select().from(department).where(like(department.code, "D%")).orderBy(asc(department.code));
+    expect(samples.map((d) => [d.code, d.name, d.function, d.isActive])).toEqual(SEED_DEPARTMENTS.map((d) => [d.code, d.name, d.function, true]));
+    expect((await db.select().from(employee).where(like(employee.name, "[샘플]%"))).length).toBe(SEED_EMPLOYEES.length);
+    // 감사 기록: 직원 생성 21건이 대표 계정 이름으로 남는다
+    const created = await db.select().from(auditLog).where(and(eq(auditLog.entityTable, "employee"), eq(auditLog.action, "create")));
+    expect(created.filter((a) => people.some((p) => String(p.id) === a.entityId))).toHaveLength(21);
+  });
+
+  it("조직의 멱등 키는 비고의 표식이다: 사번을 바꿔도, 표식이 지워져도(임시 사번·같은 부서 같은 이름으로 알아본다) 다시 돌려 늘지 않고 멈추지도 않는다", async () => {
+    const db = testDb();
+    const [ko] = await db.select().from(employee).where(like(employee.note, `${docEmployeeMarker(5)}%`));
+    const [lee] = await db.select().from(employee).where(like(employee.note, `${docEmployeeMarker(6)}%`));
+    const [ceoRow] = await db.select().from(employee).where(like(employee.note, `${docEmployeeMarker(0)}%`));
+    const total = async () => (await db.select().from(employee)).length;
+    const before = await total();
+    // 고종석: 사번만 실제 값으로(표식은 남김) → 표식으로 찾는다
+    await db.update(employee).set({ employeeNo: "R3001" }).where(eq(employee.id, ko.id));
+    // 이유주: 비고를 통째로 지움(사번은 임시 그대로) → 임시 사번으로 찾아 건너뛴다(가져오기 전체가 멈추지 않는다)
+    await db.update(employee).set({ note: null }).where(eq(employee.id, lee.id));
+    // 대표: 사번을 바꾸고 비고도 지움 → 부서 없는 같은 이름으로 찾아 건너뛴다(한 번 더 생기지 않는다)
+    await db.update(employee).set({ employeeNo: "R0001", note: null }).where(eq(employee.id, ceoRow.id));
+    try {
+      const r = await importCompanyDocs(db, { now: NOW });
+      expect(r).toMatchObject({ departments: 0, employees: 0, positions: 0, assignments: 0, skippedAssignments: [] });
+      expect(r.skippedEmployees).toEqual(["최지훈 — R0001", "이유주 — TMP-E06"]);
+      expect(r.products).toBe(0);
+      expect(await total()).toBe(before);
+    } finally {
+      await db.update(employee).set({ employeeNo: ko.employeeNo }).where(eq(employee.id, ko.id));
+      await db.update(employee).set({ note: lee.note }).where(eq(employee.id, lee.id));
+      await db.update(employee).set({ employeeNo: ceoRow.employeeNo, note: ceoRow.note }).where(eq(employee.id, ceoRow.id));
+    }
+  });
+
   it("회사소개서 PDF: 실제 사업자번호·대표자가 찍힌 문서에 [샘플] 글자가 없다(금액 권한이 있을 때와 없을 때 모두)", async () => {
     for (const canViewAmount of [true, false]) {
       const text = await brochureText(canViewAmount);
@@ -380,6 +496,10 @@ describe("회사 자료 가져오기", () => {
       ip: (await db.select().from(intellectualProperty)).length,
       exp: (await db.select().from(exportRecord)).length,
       item: (await db.select().from(item)).length,
+      department: (await db.select().from(department)).length,
+      employee: (await db.select().from(employee)).length,
+      position: (await db.select().from(position)).length,
+      assignment: (await db.select().from(positionAssignment)).length,
       attach: (await db.select().from(attachment)).length,
       audit: (await db.select().from(auditLog)).length,
     });
@@ -398,6 +518,12 @@ describe("회사 자료 가져오기", () => {
       samplesHidden: 0,
       sampleLogoRemoved: false,
       organization: "kept",
+      departments: 0,
+      employees: 0,
+      positions: 0,
+      assignments: 0,
+      skippedEmployees: [],
+      skippedAssignments: [],
     });
     expect(r.skippedPersonalFiles).toHaveLength(1);
     expect(r.maskedFiles).toHaveLength(0);

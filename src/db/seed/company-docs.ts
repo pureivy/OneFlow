@@ -1,18 +1,24 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { and, asc, eq, like } from "drizzle-orm";
+import { and, asc, eq, isNull, like, or } from "drizzle-orm";
 import {
   appUser,
   certification,
   companyHistory,
   companyProfile,
+  department,
+  employee,
   exhibition,
   exportRecord,
   intellectualProperty,
   item,
   itemBarcode,
   partner,
+  position,
+  positionAssignment,
+  type DepartmentFunction,
 } from "@/db/schema";
+import { seoulDate } from "@/lib/clock";
 import type { Db } from "@/lib/db";
 import { getCompanyName, getSetting } from "@/lib/settings";
 import { getAttachment, removeFiles, runUpload } from "@/lib/storage";
@@ -41,6 +47,10 @@ import {
 } from "@/modules/company/validators";
 import { saveItem } from "@/modules/inventory/service";
 import { itemSchema } from "@/modules/inventory/validators";
+import { assignPosition, savePosition, type DutyActor } from "@/modules/org/position-service";
+import { positionSchema } from "@/modules/org/position-validators";
+import { saveDepartment, saveEmployee } from "@/modules/org/service";
+import { departmentSchema, employeeSchema } from "@/modules/org/validators";
 
 /**
  * (주)알앤알코리아가 준 자료(2026-12-02, 폴더 `(주)알앤알코리아_20261202`)의 내용을 회사정보에 넣는다.
@@ -49,8 +59,8 @@ import { itemSchema } from "@/modules/inventory/validators";
  * - **자료에 적힌 값만 넣는다.** 적혀 있지 않은 칸(설립일, 이메일, 업종, 특허·상표의 만료일, 직접수출의 상대국 등)은 비워 둔다.
  *   각 값 옆 주석이 출처 파일이다. 값은 원본 PDF 와 독립 추출본(두 번 읽어 대조한 것) 양쪽에 맞춰 두었다. 고칠 때는 원본과 다시 대조한다.
  * - **제품 45건은 임시 코드(TMP-001 ~ TMP-045)로 품목에 넣는다**(사용자 결정. 아래 "제품" 구역). 자료에 품목 코드·단위가 없어 둘 다 임시 값이다.
- * - **넣지 않는 것(사용자 결정 대기)**: 직원·조직(사번·부서장·계정이 없다 — [샘플] 유지), 거래처, 생산일지 양식의 점검 항목,
- *   제품의 원재료·영양정보·가격·바코드.
+ * - **조직(부서 5·직원 21·직무 20)은 조직도대로 넣는다**(2026-12-03 사용자 결정. 아래 "조직" 구역). 사번은 임시이고 계정은 만들지 않는다.
+ * - **넣지 않는 것(사용자 결정 대기)**: 로그인 계정·패드 PIN, 거래처, 생산일지 양식의 점검 항목, 제품의 원재료·영양정보·가격·바코드.
  * - **제품 사진은 회사소개서의 연출 사진**(2026-12-03 사용자 결정. 포장 사진만 있는 반죽류는 그 사진)을 품목의 소개서 사진으로 올린다.
  *   사진 파일은 `pnpm db:extract:product-photos`(scripts/extract-product-photos.ts)가 소개서 PDF 에서 꺼내 `<자료 폴더>/제품사진/NN.jpg`에 둔 것이다.
  * - 개인정보(대표자 생년월일, 발명자 주민등록번호·주소, 연구원 주민등록번호·학위)는 넣지 않는다.
@@ -64,7 +74,8 @@ import { itemSchema } from "@/modules/inventory/validators";
  * - 실제 사업자번호·대표자가 찍히는 회사소개서에 [샘플] 이 섞이지 않게 한다(돌릴 때마다 확인):
  *   이름이 `[샘플]`로 시작하는 연혁·인증·특허·전시회·품목·거래처는 지우지 않고 "소개서 노출"만 끈다(지우면 `pnpm db:seed` 가 되살린다.
  *   기본 시드는 다시 돌려도 노출 값을 되살리지 않는다). 파일 이름이 `[샘플]`로 시작하는 로고(시연 시드의 띠무늬 그림)는 지운다.
- *   조직 구역(`app_setting.brochure_include_org`)은 **설정 값이 아직 없을 때만** 끈다 — 기본 시드의 직원·부서·직무가 모두 [샘플] 이기 때문이다.
+ *   조직 구역(`app_setting.brochure_include_org`)은 **설정 값이 아직 없을 때만** 끈다 — 실제 조직을 넣어도 기본 시드의 [샘플] 부서·직무가
+ *   사용 중으로 함께 남아 있어(정리는 운영 시작 때 정하기로 보류), 켜면 소개서에 둘이 섞여 나오기 때문이다.
  *   사람이 "구성 저장"으로 한 번 정한 값(켬·끔)은 다시 돌려도 덮지 않는다.
  */
 
@@ -541,6 +552,118 @@ export function docProductInput(p: DocProduct) {
   };
 }
 
+// ───────────────────────── 조직(부서·직원·직무) ─────────────────────────
+// 출처: 조직도_(주)알앤알코리아.pdf(1쪽, 스캔 그림 — 글자층이 없어 300dpi 로 그려 읽었다). 2026-12-03 사용자 요청으로 넣는다
+// (전날의 "직원·조직은 [샘플] 유지" 결정을 뒤집음).
+// - 영업관리는 자료에서 "온라인"·"오프라인" 두 묶음이라 두 부서로 나눠 넣는다. **물류는 온라인팀이 맡는다**(사용자 결정, "우선 정하자")
+//   → 온라인 부서의 기능은 영업·물류(`sales_logistics`, 영업 권한과 물류 권한을 함께 갖는다). 오프라인은 영업.
+//   연구소는 기타, 경영지원은 관리, 생산관리는 생산(자료에 기능 표기는 없다 — 부서명에서 고른 값).
+// - 부서장 직무의 담당자: 자료에 "소장"·"부장"·"팀장"으로 적힌 사람. 오프라인에는 팀장 표기가 없어 직급이 가장 높은 차장을 부서장으로 했다(추정).
+// - 직무 이름은 지어내지 않고 "부서(줄임) + 직급"으로 기계적으로 붙였다(같은 직급이 둘 이상이면 번호). /duties 에서 바꾼다.
+// - **사번은 임시**(TMP-E00 ~ TMP-E20, 자료에 사번이 없다). **로그인 계정은 만들지 않는다**(사용자 결정: 실제 사번을 정한 뒤 /master 에서 발급 —
+//   계정이 생기면 로그인 ID 인 사번을 바꿀 수 없다). 계정이 없으므로 부서장도 권한(역할)은 아직 없다.
+// - 입사일·연락처는 자료에 없어 비워 둔다. 생산관리 사원 7명은 현장 작업자로 표시만 하고 PIN 은 넣지 않는다(PIN 이 없으면 패드의
+//   작업자 타일에 나오지 않는다 — /master 직원에서 PIN 을 정하면 나온다).
+// - 대표이사는 부서 없는 직원으로 넣는다(기본 시드의 대표 계정 S0001 은 그대로 둔다 — 이 가져오기의 행위자이고, 고쳐도 `pnpm db:seed`가 되돌린다).
+// - **기본 시드의 키(부서 D##·직무 P##-##·사번 S####)와 겹치지 않게** 부서 R10~R50·직무 R10-00~ 를 쓴다(겹치면 `pnpm db:seed`가 [샘플] 값으로 덮는다).
+
+type DocMember = {
+  /** 멱등 표식·임시 사번의 번호 */
+  no: number;
+  name: string;
+  /** 직급(자료 그대로) */
+  jobTitle: string;
+  /** 맡을 직무 이름 */
+  position: string;
+  /** 부서장 직무 */
+  head?: true;
+  /** 현장 작업자(생산 사원) */
+  fieldWorker?: true;
+};
+
+type DocDepartment = { code: string; name: string; function: DepartmentFunction; sortOrder: number; members: DocMember[] };
+
+export const DOC_CEO = { no: 0, name: "최지훈", jobTitle: "대표이사" };
+
+/** 정렬 순서 1~5: 기본 시드의 [샘플] 부서(10~40)보다 앞에 나온다. */
+export const DOC_DEPARTMENTS: DocDepartment[] = [
+  {
+    code: "R10",
+    name: "기업부설연구소",
+    function: "other",
+    sortOrder: 1,
+    members: [
+      { no: 1, name: "전용진", jobTitle: "소장", position: "연구소장", head: true },
+      { no: 2, name: "신우성", jobTitle: "연구원", position: "연구원" },
+    ],
+  },
+  {
+    code: "R20",
+    name: "경영지원",
+    function: "admin",
+    sortOrder: 2,
+    members: [
+      { no: 3, name: "전규진", jobTitle: "부장", position: "경영지원 부장", head: true },
+      { no: 4, name: "황은지", jobTitle: "과장", position: "경영지원 과장" },
+    ],
+  },
+  {
+    code: "R30",
+    name: "영업관리(온라인)",
+    function: "sales_logistics",
+    sortOrder: 3,
+    members: [
+      { no: 5, name: "고종석", jobTitle: "팀장", position: "온라인 팀장", head: true },
+      { no: 6, name: "이유주", jobTitle: "대리", position: "온라인 대리" },
+      { no: 7, name: "박지혜", jobTitle: "주임", position: "온라인 주임 1" },
+      { no: 8, name: "한영원", jobTitle: "주임", position: "온라인 주임 2" },
+    ],
+  },
+  {
+    code: "R40",
+    name: "영업관리(오프라인)",
+    function: "sales",
+    sortOrder: 4,
+    members: [
+      { no: 9, name: "장정호", jobTitle: "차장", position: "오프라인 차장", head: true },
+      { no: 10, name: "최희동", jobTitle: "과장", position: "오프라인 과장" },
+      { no: 11, name: "이미령", jobTitle: "대리", position: "오프라인 대리" },
+      { no: 12, name: "윤지우", jobTitle: "주임", position: "오프라인 주임" },
+    ],
+  },
+  {
+    code: "R50",
+    name: "생산관리",
+    function: "production",
+    sortOrder: 5,
+    members: [
+      { no: 13, name: "박신자", jobTitle: "팀장", position: "생산관리 팀장", head: true },
+      { no: 14, name: "공미령", jobTitle: "사원", position: "생산관리 사원 1", fieldWorker: true },
+      { no: 15, name: "강인숙", jobTitle: "사원", position: "생산관리 사원 2", fieldWorker: true },
+      { no: 16, name: "황인순", jobTitle: "사원", position: "생산관리 사원 3", fieldWorker: true },
+      { no: 17, name: "최경숙", jobTitle: "사원", position: "생산관리 사원 4", fieldWorker: true },
+      { no: 18, name: "최경희", jobTitle: "사원", position: "생산관리 사원 5", fieldWorker: true },
+      { no: 19, name: "강준철", jobTitle: "사원", position: "생산관리 사원 6", fieldWorker: true },
+      { no: 20, name: "이정길", jobTitle: "사원", position: "생산관리 사원 7", fieldWorker: true },
+    ],
+  },
+];
+
+/** 임시 사번(`TMP-E05`). 계정이 없으니 /master 직원에서 실제 사번으로 바꿀 수 있다. */
+export function docEmployeeNo(no: number): string {
+  return `TMP-E${pad(no, 2)}`;
+}
+
+/** 직원 비고 맨 앞의 표식. 이것이 멱등 키다(임시 사번은 화면에서 바뀐다). */
+export function docEmployeeMarker(no: number): string {
+  return `[자료 조직도 ${pad(no, 2)}]`;
+}
+
+/** 직무 코드: 부서 코드 + 순번(부서장 00). */
+export function docPositionCode(departmentCode: string, index: number): string {
+  return `${departmentCode}-${pad(index, 2)}`;
+}
+
 // ───────────────────────── 실행 ─────────────────────────
 
 export type ImportCompanyDocsResult = {
@@ -571,6 +694,15 @@ export type ImportCompanyDocsResult = {
   sampleLogoRemoved: boolean;
   /** 조직 구역: 이번에 껐는가("off"), 이미 정해진 값을 그대로 뒀는가("kept") */
   organization: "off" | "kept";
+  /** 새로 넣은 부서·직원·직무·담당자 지정 수 */
+  departments: number;
+  employees: number;
+  positions: number;
+  assignments: number;
+  /** 비고의 표식은 없지만 임시 사번이나 (같은 부서·같은 이름) 직원이 이미 있어 넣지 않은 사람("이름 — 그 직원의 사번") */
+  skippedEmployees: string[];
+  /** 직무가 이미 있고 담당 이력도 있어 담당자를 지정하지 않은 직원("이름 — 직무") */
+  skippedAssignments: string[];
 };
 
 const SAMPLE = "[샘플]%";
@@ -591,13 +723,15 @@ function withoutTimestamps<T extends { createdAt: Date; updatedAt: Date }>(row: 
 export async function importCompanyDocs(db: Db, options: { now: Date; dir?: string; includePersonal?: boolean }): Promise<ImportCompanyDocsResult> {
   const { now, dir, includePersonal = false } = options;
   const [ceo] = await db
-    .select({ id: appUser.id })
+    .select({ id: appUser.id, employeeId: appUser.employeeId })
     .from(appUser)
     .where(and(eq(appUser.role, "ceo"), eq(appUser.isActive, true)))
     .orderBy(appUser.id)
     .limit(1);
   if (!ceo) throw new Error("사용 중인 대표 계정이 없습니다. 기본 시드(pnpm db:seed)를 먼저 넣어 주세요.");
   const actor = { id: ceo.id };
+  // 직무 service 는 부서 단위 권한을 보므로 역할이 든 행위자를 받는다(대표 계정 — 모든 부서 통과).
+  const dutyActor: DutyActor = { id: ceo.id, role: "ceo", isAdmin: false, departmentFunction: null, departmentId: null, employeeId: ceo.employeeId };
 
   const result: ImportCompanyDocsResult = {
     profile: "kept",
@@ -616,6 +750,12 @@ export async function importCompanyDocs(db: Db, options: { now: Date; dir?: stri
     samplesHidden: 0,
     sampleLogoRemoved: false,
     organization: "kept",
+    departments: 0,
+    employees: 0,
+    positions: 0,
+    assignments: 0,
+    skippedEmployees: [],
+    skippedAssignments: [],
   };
 
   const removedKeys = await db.transaction(async (tx) => {
@@ -674,6 +814,92 @@ export async function importCompanyDocs(db: Db, options: { now: Date; dir?: stri
       }
       await saveItem(tx, { actor, input, now });
       result.products += 1;
+    }
+
+    // 조직: 부서(코드 또는 이름으로 찾아 없을 때만) → 직원(비고 표식으로 찾아 없을 때만) → 직무(코드로 찾아 없을 때만) → 담당자.
+    // 이미 있는 직원은 건드리지 않는다(직무·담당자도 새로 넣은 직원에게만 지정한다 — 화면에서 바꾼 배치를 되돌리지 않는다).
+    const today = seoulDate(now);
+    const insertMember = async (member: { no: number; name: string; jobTitle: string; fieldWorker?: true }, departmentId: number | null) => {
+      const found = await tx.select({ id: employee.id }).from(employee).where(like(employee.note, `${docEmployeeMarker(member.no)}%`)).limit(1);
+      if (found.length > 0) return null;
+      // 표식이 지워진 경우(비고를 고쳤을 때): 임시 사번이 이미 쓰이고 있거나 같은 부서에 같은 이름이 있으면 넣지 않고 알린다
+      // (그대로 넣으면 사번 중복으로 가져오기 전체가 멈추거나, 사번을 실제 값으로 바꾼 사람이 한 번 더 생긴다).
+      const same = await tx
+        .select({ employeeNo: employee.employeeNo })
+        .from(employee)
+        .where(
+          or(
+            eq(employee.employeeNo, docEmployeeNo(member.no)),
+            and(eq(employee.name, member.name), departmentId === null ? isNull(employee.departmentId) : eq(employee.departmentId, departmentId)),
+          ),
+        )
+        .limit(1);
+      if (same.length > 0) {
+        result.skippedEmployees.push(`${member.name} — ${same[0].employeeNo}`);
+        return null;
+      }
+      const input = employeeSchema.parse({
+        employeeNo: docEmployeeNo(member.no),
+        name: member.name,
+        departmentId: departmentId === null ? "" : String(departmentId),
+        jobTitle: member.jobTitle,
+        isFieldWorker: member.fieldWorker === true,
+        note: `${docEmployeeMarker(member.no)} 사번 임시 · 조직도_(주)알앤알코리아.pdf`,
+      });
+      const id = await saveEmployee(tx, { actor, input, now });
+      result.employees += 1;
+      return id;
+    };
+    await insertMember(DOC_CEO, null);
+    for (const doc of DOC_DEPARTMENTS) {
+      let [dept] = await tx
+        .select({ id: department.id })
+        .from(department)
+        .where(or(eq(department.code, doc.code), eq(department.name, doc.name)))
+        .orderBy(asc(department.id))
+        .limit(1);
+      if (!dept) {
+        const id = await saveDepartment(tx, {
+          actor,
+          input: departmentSchema.parse({ code: doc.code, name: doc.name, function: doc.function, sortOrder: String(doc.sortOrder) }),
+          now,
+        });
+        dept = { id };
+        result.departments += 1;
+      }
+      // 부서장 직무는 그 부서 소속 직원만 맡으므로, 직원을 모두 넣은 뒤 직무를 지정한다.
+      const created: { member: DocMember; employeeId: number; index: number }[] = [];
+      let index = 1;
+      for (const member of doc.members) {
+        const positionIndex = member.head ? 0 : index++;
+        const employeeId = await insertMember(member, dept.id);
+        if (employeeId !== null) created.push({ member, employeeId, index: positionIndex });
+      }
+      for (const { member, employeeId, index: positionIndex } of created) {
+        const code = docPositionCode(doc.code, positionIndex);
+        let [pos] = await tx.select({ id: position.id }).from(position).where(eq(position.code, code)).limit(1);
+        if (!pos) {
+          const id = await savePosition(tx, {
+            actor: dutyActor,
+            input: positionSchema.parse({ departmentId: String(dept.id), code, name: member.position, summary: "", isHead: member.head === true, sortOrder: String(positionIndex) }),
+            now,
+          });
+          pos = { id };
+          result.positions += 1;
+        }
+        const history = await tx
+          .select({ id: positionAssignment.id })
+          .from(positionAssignment)
+          .where(and(eq(positionAssignment.positionId, pos.id), eq(positionAssignment.assignmentRole, "primary")))
+          .limit(1);
+        if (history.length > 0) {
+          result.skippedAssignments.push(`${member.name} — ${code}`);
+          continue;
+        }
+        // 계정이 없으니 부서장 직무여도 역할 변경은 없다(applyHeadRoleChange 가 계정 없음으로 끝난다).
+        await assignPosition(tx, { actor: dutyActor, canManageUsers: true, positionId: pos.id, employeeId, startedOn: today, today, now });
+        result.assignments += 1;
+      }
     }
 
     // 기본 시드의 [샘플] 행: 실제 자료와 함께 소개서에 나오지 않게 노출만 끈다.
@@ -759,7 +985,7 @@ export async function importCompanyDocs(db: Db, options: { now: Date; dir?: stri
       result.samplesHidden += 1;
     }
 
-    // 조직 구역: 설정 값이 아직 없을 때만 끈다(기본 시드의 직원·부서·직무가 모두 [샘플] 이다). 사람이 정한 값은 덮지 않는다.
+    // 조직 구역: 설정 값이 아직 없을 때만 끈다(실제 조직과 함께 기본 시드의 [샘플] 부서·직무가 남아 있어 켜면 섞여 나온다). 사람이 정한 값은 덮지 않는다.
     if ((await getSetting<unknown>(BROCHURE_INCLUDE_ORG_KEY, tx)) === null) {
       await setBrochureIncludeOrg(tx, { actor, includeOrg: false });
       result.organization = "off";

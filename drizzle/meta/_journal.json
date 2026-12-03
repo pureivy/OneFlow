@@ -99,6 +99,13 @@
       "when": 1796204029076,
       "tag": "0013_payroll_slip_frozen",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796266550450,
+      "tag": "0014_department_function_sales_logistics",
+      "breakpoints": true
     }
   ]
 }

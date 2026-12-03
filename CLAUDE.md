@@ -120,7 +120,7 @@ export async function savePartnerAction(_prev: ActionResult | null, formData: Fo
 - 마지막 계정 관리자 보호: 퇴사 처리·계정 비활성·역할 강등으로 "활성 상태인 대표 또는 시스템 관리자 계정"이 하나도 남지 않게 되면 `UserError`로 막는다(`org/service.ts`의 `assertAnotherUserManagerRemains`). 본인 계정의 역할·사용 여부 변경과 본인 퇴사 처리도 막혀 있다.
 - 설계상 남는 점: 권한이 부서 `function`에서 나오므로, `master.edit`로 직원의 부서를 옮기거나 부서의 `function`을 바꾸면 그 사람들의 `view_amount`·`master.edit` 같은 부서 기반 권한이 함께 바뀐다(감사 로그에는 남는다). `user.manage`는 부서와 무관해서 이 경로로는 얻을 수 없다.
 - 로그인 실패 문구는 없는 사번·틀린 비밀번호·잠긴 계정이 모두 같다(잠금 문구가 따로 있으면 그 사번의 계정이 있다는 것이 드러난다). 잠긴 동안에도 같은 scrypt 계산을 해서 응답 시간을 맞춘다. `login()`의 `reason: "locked"`는 내부 구분용이다.
-- 권한 추가: `lib/authz.ts`의 `Action` 타입에 이름을 넣고 `PERMISSIONS`에 규칙을 등록한다(빠뜨리면 타입 오류). 규칙은 `roles`(허용 역할) + `functions`(부서장·직원에게 요구하는 부서 기능). `ceo`와 `is_admin`은 사무 권한을 모두 가진다. `floor`는 규칙에 명시된 것만.
+- 권한 추가: `lib/authz.ts`의 `Action` 타입에 이름을 넣고 `PERMISSIONS`에 규칙을 등록한다(빠뜨리면 타입 오류). 규칙은 `roles`(허용 역할) + `functions`(부서장·직원에게 요구하는 부서 기능. 기본 기능만 쓴다 — 합친 기능 `sales_logistics`는 `can()`이 영업·물류로 풀어 본다). `ceo`와 `is_admin`은 사무 권한을 모두 가진다. `floor`는 규칙에 명시된 것만.
 - M1~M4 권한은 미리 등록돼 있다(`tests/unit/authz.test.ts`가 고정). 새 화면·액션은 먼저 아래에서 고르고, 맞는 것이 없을 때만 추가한다.
 
   | 권한 | 허용(대표·시스템 관리자는 항상) | 쓰는 곳 |
@@ -314,7 +314,7 @@ export async function savePartnerAction(_prev: ActionResult | null, formData: Fo
 
 **조직·업무**
 - 업무·정기업무·매뉴얼은 `position`(직무)에 붙는다. 담당자는 `position_assignment` 이력. 업무지시도 항상 직무로 저장(사람을 고르면 그 사람의 직무를 선택)
-- 권한의 원본은 `app_user.role` + 부서의 `function`(sales / production / logistics / admin / other). 금액은 `view_amount` 권한자(대표·관리·영업)에게만 조회 함수가 반환
+- 권한의 원본은 `app_user.role` + 부서의 `function`(sales / production / logistics / admin / other / sales_logistics). `sales_logistics`(영업·물류)는 영업 권한과 물류 권한의 합집합이다(2026-12-03 사용자 결정 — 실제 조직에 물류 부서가 없고 영업관리 온라인팀이 물류를 맡는다. 권한 규칙에는 쓰지 않고 `lib/authz.ts`의 `grantedFunctions`가 풀어서 본다. SQL 에서 "물류 부서"를 찾을 때는 `inArray(department.function, functionsGranting("logistics"))`). 금액은 `view_amount` 권한자(대표·관리·영업)에게만 조회 함수가 반환
 - 인수인계는 2상태(작성 → 확정, 즉시 적용). 후임 미정이면 공석으로 두고 그 직무의 업무는 부서장 → 대표 순으로 보인다
 - 퇴사 처리 한 트랜잭션: 배정 종료 + 계정 비활성 + 세션 삭제
 - 정기업무는 스케줄러 없이 `ensureDailyJobs(today)`가 사무 레이아웃 진입 시 오늘분까지 생성(유니크 키 `(템플릿, 기준일)`로 멱등)

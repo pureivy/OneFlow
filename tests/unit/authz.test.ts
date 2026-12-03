@@ -6,6 +6,8 @@ import {
   can,
   canForDepartment,
   ForbiddenError,
+  functionsGranting,
+  grantedFunctions,
   homePathFor,
   PERMISSIONS,
   type Action,
@@ -16,6 +18,7 @@ function user(role: Role, departmentFunction: DepartmentFunction | null = null, 
   return { id: 1, role, isAdmin, departmentFunction };
 }
 
+/** 기본 부서 기능(아래 표들의 기대값이 이것을 기준으로 쓴다). 합친 기능 `sales_logistics`는 "영업·물류 합친 기능" 블록이 따로 본다. */
 const FUNCTIONS: DepartmentFunction[] = ["sales", "production", "logistics", "admin", "other"];
 const ceo = user("ceo");
 const floor = user("floor");
@@ -362,6 +365,45 @@ describe("can", () => {
     expect(canForDepartment(scoped("manager", "admin", 40), "duty.edit", 20)).toBe(false);
     expect(() => assertCanForDepartment(productionManager, "duty.edit", 10)).toThrow(ForbiddenError);
     expect(() => assertCanForDepartment(productionManager, "duty.edit", 20)).not.toThrow();
+  });
+
+  describe("영업·물류 합친 기능(sales_logistics — 영업관리 온라인팀이 물류를 맡는다)", () => {
+    it("모든 권한에서 영업 권한과 물류 권한의 합집합이고, 그 밖의 것은 없다", () => {
+      for (const role of ["manager", "staff"] as const) {
+        for (const action of ACTIONS) {
+          const expected = can(user(role, "sales"), action) || can(user(role, "logistics"), action);
+          expect(can(user(role, "sales_logistics"), action), `${role} ${action}`).toBe(expected);
+        }
+      }
+    });
+
+    it("발주 입력·금액 조회와 출고계획·출고 스캔·재고 입고를 함께 갖는다", () => {
+      const staff = user("staff", "sales_logistics");
+      for (const action of ["order.edit", "view_amount", "finance.view", "shipment.plan", "shipment.scan", "inventory.edit", "floor.inventory", "return.manage"] as const) {
+        expect(can(staff, action), action).toBe(true);
+      }
+      // 관리·생산의 것은 없다
+      for (const action of ["master.edit", "finance.edit", "production.plan", "hr.manage", "user.manage", "floor.use"] as const) {
+        expect(can(staff, action), action).toBe(false);
+      }
+      // 부서장 전용(재고 조정·폐기 승인)은 부서장만
+      expect(can(staff, "inventory.adjust")).toBe(false);
+      expect(can(user("manager", "sales_logistics"), "inventory.adjust")).toBe(true);
+    });
+
+    it("기능 풀기와 역방향 찾기", () => {
+      expect(grantedFunctions("sales_logistics")).toEqual(["sales", "logistics"]);
+      for (const fn of FUNCTIONS) expect(grantedFunctions(fn)).toEqual([fn]);
+      expect(functionsGranting("logistics").sort()).toEqual(["logistics", "sales_logistics"]);
+      expect(functionsGranting("sales").sort()).toEqual(["sales", "sales_logistics"]);
+      expect(functionsGranting("production")).toEqual(["production"]);
+    });
+
+    it("권한 규칙은 합친 기능을 직접 쓰지 않는다", () => {
+      for (const action of ACTIONS) {
+        expect((PERMISSIONS[action].functions ?? []) as readonly string[], action).not.toContain("sales_logistics");
+      }
+    });
   });
 
   it("assertCan 은 권한이 없으면 ForbiddenError", () => {

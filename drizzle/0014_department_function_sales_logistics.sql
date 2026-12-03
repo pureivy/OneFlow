@@ -1,0 +1,2 @@
+ALTER TABLE "department" DROP CONSTRAINT "department_function_check";--> statement-breakpoint
+ALTER TABLE "department" ADD CONSTRAINT "department_function_check" CHECK ("department"."function" in ('sales','production','logistics','admin','other','sales_logistics'));

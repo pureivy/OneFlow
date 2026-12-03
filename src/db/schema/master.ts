@@ -23,7 +23,11 @@ export const qty = (name: string) => numeric(name, { precision: 14, scale: 3 });
 /** 금액 numeric(16,2) */
 export const amount = (name: string) => numeric(name, { precision: 16, scale: 2 });
 
-export const DEPARTMENT_FUNCTIONS = ["sales", "production", "logistics", "admin", "other"] as const;
+/**
+ * 부서 기능. `sales_logistics`(영업·물류)는 영업과 물류의 권한을 함께 갖는다(2026-12-03 사용자 결정: 실제 조직에 물류 부서가 없고
+ * 영업관리 온라인팀이 물류를 맡는다). 권한 규칙(`lib/authz.ts`의 `PERMISSIONS`)에는 이 값을 쓰지 않고 `grantedFunctions`가 풀어서 본다.
+ */
+export const DEPARTMENT_FUNCTIONS = ["sales", "production", "logistics", "admin", "other", "sales_logistics"] as const;
 export type DepartmentFunction = (typeof DEPARTMENT_FUNCTIONS)[number];
 
 export const ROLES = ["ceo", "manager", "staff", "floor"] as const;
@@ -60,7 +64,7 @@ export const department = pgTable(
   (t) => [
     check(
       "department_function_check",
-      sql`${t.function} in ('sales','production','logistics','admin','other')`,
+      sql`${t.function} in ('sales','production','logistics','admin','other','sales_logistics')`,
     ),
   ],
 );

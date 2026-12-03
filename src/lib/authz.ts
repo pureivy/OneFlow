@@ -94,8 +94,8 @@ export type Action =
 type Rule = {
   /** 허용 역할. ceo 와 is_admin 은 floor 전용 규칙이 아닌 한 항상 허용된다. */
   roles: readonly Role[];
-  /** manager·staff 에게 요구하는 부서 function. 없으면 부서 무관. */
-  functions?: readonly DepartmentFunction[];
+  /** manager·staff 에게 요구하는 부서 function(기본 기능만. 합친 기능은 `grantedFunctions`가 푼다). 없으면 부서 무관. */
+  functions?: readonly BaseDepartmentFunction[];
   /** true 면 ceo·is_admin 자동 허용을 끈다(현장 단말 전용 등). */
   exact?: boolean;
 };
@@ -178,7 +178,8 @@ export function can(user: AuthUser | null | undefined, action: Action): boolean 
   if (user.role === "ceo" || user.isAdmin) return true;
   if (!rule.roles.includes(user.role)) return false;
   if (!rule.functions) return true;
-  return user.departmentFunction !== null && rule.functions.includes(user.departmentFunction);
+  const required = rule.functions;
+  return user.departmentFunction !== null && grantedFunctions(user.departmentFunction).some((fn) => required.includes(fn));
 }
 
 /**
@@ -232,7 +233,24 @@ export const FUNCTION_LABELS: Record<DepartmentFunction, string> = {
   logistics: "물류",
   admin: "관리",
   other: "기타",
+  sales_logistics: "영업·물류",
 };
+
+/** 권한 규칙(`PERMISSIONS`)에 쓰는 기본 부서 기능. 합친 기능(`sales_logistics`)은 규칙에 직접 쓰지 않는다. */
+export type BaseDepartmentFunction = Exclude<DepartmentFunction, "sales_logistics">;
+
+/**
+ * 부서 기능이 권한에서 갖는 기본 기능. `sales_logistics`(영업·물류)는 영업과 물류 둘 다다(2026-12-03 사용자 결정 — 영업관리 온라인팀이 물류를 맡는다).
+ * 규칙의 `functions` 중 하나라도 겹치면 통과하므로, 합친 기능의 권한은 영업 권한과 물류 권한의 합집합이다.
+ */
+export function grantedFunctions(fn: DepartmentFunction): readonly BaseDepartmentFunction[] {
+  return fn === "sales_logistics" ? ["sales", "logistics"] : [fn];
+}
+
+/** 이 기본 기능을 갖는 부서 기능 전부. SQL 에서 "물류 부서"처럼 기능으로 부서를 찾을 때 `inArray(department.function, …)`로 쓴다. */
+export function functionsGranting(base: BaseDepartmentFunction): DepartmentFunction[] {
+  return (Object.keys(FUNCTION_LABELS) as DepartmentFunction[]).filter((fn) => grantedFunctions(fn).includes(base));
+}
 
 export class ForbiddenError extends Error {
   constructor(message = "이 작업을 할 권한이 없습니다.") {
