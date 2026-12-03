@@ -59,15 +59,41 @@ export type SalesInvoiceRow = {
   hasUncosted: boolean;
 };
 
-export async function listSalesInvoices(
-  filter: { from?: string | null; to?: string | null; partnerId?: number | null; limit?: number },
-  options: AmountOptions,
-  db: DbOrTx = getDb(),
-): Promise<SalesInvoiceRow[]> {
+/** 목록 조건(기간·거래처). 쪽 나누기(2026-12-04)의 목록·합계가 같은 조건을 쓴다. */
+export type FinanceListFilter = { from?: string | null; to?: string | null; partnerId?: number | null };
+type Paged = { limit?: number; offset?: number };
+
+/** 조건 전체의 건수와 합계. 금액 권한이 없으면 금액은 null(건수만). 매출은 원화 환산, 반품(음수)도 그대로 더한다. */
+export type ListSummary = { count: number; supply: string | null; vat: string | null; total: string | null };
+export type PaymentSummary = { count: number; receivedTotal: string | null; paidTotal: string | null };
+
+function salesInvoiceWhere(filter: FinanceListFilter): SQL | undefined {
   const where: SQL[] = [];
   if (filter.from) where.push(gte(salesInvoice.recognizedOn, filter.from));
   if (filter.to) where.push(lte(salesInvoice.recognizedOn, filter.to));
   if (filter.partnerId) where.push(eq(salesInvoice.partnerId, filter.partnerId));
+  return where.length > 0 ? and(...where) : undefined;
+}
+
+export async function summarizeSalesInvoices(filter: FinanceListFilter, options: AmountOptions, db: DbOrTx = getDb()): Promise<ListSummary> {
+  const [r] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      supply: sql<string>`coalesce(sum(${salesInvoice.supplyAmountKrw}), 0)::text`,
+      vat: sql<string>`coalesce(sum(${salesInvoice.vatAmountKrw}), 0)::text`,
+      total: sql<string>`coalesce(sum(${salesInvoice.totalAmountKrw}), 0)::text`,
+    })
+    .from(salesInvoice)
+    .where(salesInvoiceWhere(filter));
+  const show = options.includeAmount;
+  return { count: r.count, supply: show ? toAmount(r.supply) : null, vat: show ? toAmount(r.vat) : null, total: show ? toAmount(r.total) : null };
+}
+
+export async function listSalesInvoices(
+  filter: FinanceListFilter & Paged,
+  options: AmountOptions,
+  db: DbOrTx = getDb(),
+): Promise<SalesInvoiceRow[]> {
   const rows = await db
     .select({
       id: salesInvoice.id,
@@ -92,9 +118,10 @@ export async function listSalesInvoices(
     .innerJoin(partner, eq(partner.id, salesInvoice.partnerId))
     .leftJoin(shipment, eq(shipment.id, salesInvoice.shipmentId))
     .leftJoin(salesReturn, eq(salesReturn.id, salesInvoice.salesReturnId))
-    .where(where.length > 0 ? and(...where) : undefined)
+    .where(salesInvoiceWhere(filter))
     .orderBy(desc(salesInvoice.recognizedOn), desc(salesInvoice.id))
-    .limit(clampLimit(filter.limit, 200));
+    .limit(clampLimit(filter.limit, 200))
+    .offset(filter.offset ?? 0);
   const show = options.includeAmount;
   return rows.map((r) => ({
     id: r.id,
@@ -134,15 +161,33 @@ export type PurchaseInvoiceRow = {
   totalAmount: string | null;
 };
 
-export async function listPurchaseInvoices(
-  filter: { from?: string | null; to?: string | null; partnerId?: number | null; limit?: number },
-  options: AmountOptions,
-  db: DbOrTx = getDb(),
-): Promise<PurchaseInvoiceRow[]> {
+function purchaseInvoiceWhere(filter: FinanceListFilter): SQL | undefined {
   const where: SQL[] = [];
   if (filter.from) where.push(gte(purchaseInvoice.invoicedOn, filter.from));
   if (filter.to) where.push(lte(purchaseInvoice.invoicedOn, filter.to));
   if (filter.partnerId) where.push(eq(purchaseInvoice.partnerId, filter.partnerId));
+  return where.length > 0 ? and(...where) : undefined;
+}
+
+export async function summarizePurchaseInvoices(filter: FinanceListFilter, options: AmountOptions, db: DbOrTx = getDb()): Promise<ListSummary> {
+  const [r] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      supply: sql<string>`coalesce(sum(${purchaseInvoice.supplyAmount}), 0)::text`,
+      vat: sql<string>`coalesce(sum(${purchaseInvoice.vatAmount}), 0)::text`,
+      total: sql<string>`coalesce(sum(${purchaseInvoice.totalAmount}), 0)::text`,
+    })
+    .from(purchaseInvoice)
+    .where(purchaseInvoiceWhere(filter));
+  const show = options.includeAmount;
+  return { count: r.count, supply: show ? toAmount(r.supply) : null, vat: show ? toAmount(r.vat) : null, total: show ? toAmount(r.total) : null };
+}
+
+export async function listPurchaseInvoices(
+  filter: FinanceListFilter & Paged,
+  options: AmountOptions,
+  db: DbOrTx = getDb(),
+): Promise<PurchaseInvoiceRow[]> {
   const rows = await db
     .select({
       id: purchaseInvoice.id,
@@ -165,9 +210,10 @@ export async function listPurchaseInvoices(
     .innerJoin(item, eq(item.id, purchaseReceipt.itemId))
     .leftJoin(purchaseOrderLine, eq(purchaseOrderLine.id, purchaseReceipt.purchaseOrderLineId))
     .leftJoin(purchaseOrder, eq(purchaseOrder.id, purchaseOrderLine.purchaseOrderId))
-    .where(where.length > 0 ? and(...where) : undefined)
+    .where(purchaseInvoiceWhere(filter))
     .orderBy(desc(purchaseInvoice.invoicedOn), desc(purchaseInvoice.id))
-    .limit(clampLimit(filter.limit, 200));
+    .limit(clampLimit(filter.limit, 200))
+    .offset(filter.offset ?? 0);
   const show = options.includeAmount;
   return rows.map((r) => ({ ...r, unitPrice: show ? r.unitPrice : null, supplyAmount: show ? r.supplyAmount : null, vatAmount: show ? r.vatAmount : null, totalAmount: show ? r.totalAmount : null }));
 }
@@ -300,11 +346,28 @@ export async function listOpenPurchaseLines(db: DbOrTx = getDb()): Promise<OpenP
 
 export type PaymentRow = { id: number; paidOn: string; direction: PaymentDirection; partnerId: number; partnerName: string; amount: string | null; method: string | null; note: string | null; createdByName: string | null };
 
-export async function listPayments(filter: { partnerId?: number | null; from?: string | null; to?: string | null; limit?: number }, options: AmountOptions, db: DbOrTx = getDb()): Promise<PaymentRow[]> {
+function paymentWhere(filter: FinanceListFilter): SQL | undefined {
   const where: SQL[] = [];
   if (filter.partnerId) where.push(eq(payment.partnerId, filter.partnerId));
   if (filter.from) where.push(gte(payment.paidOn, filter.from));
   if (filter.to) where.push(lte(payment.paidOn, filter.to));
+  return where.length > 0 ? and(...where) : undefined;
+}
+
+export async function summarizePayments(filter: FinanceListFilter, options: AmountOptions, db: DbOrTx = getDb()): Promise<PaymentSummary> {
+  const [r] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      received: sql<string>`coalesce(sum(${payment.amount}) filter (where ${payment.direction} = 'in'), 0)::text`,
+      paid: sql<string>`coalesce(sum(${payment.amount}) filter (where ${payment.direction} = 'out'), 0)::text`,
+    })
+    .from(payment)
+    .where(paymentWhere(filter));
+  const show = options.includeAmount;
+  return { count: r.count, receivedTotal: show ? toAmount(r.received) : null, paidTotal: show ? toAmount(r.paid) : null };
+}
+
+export async function listPayments(filter: FinanceListFilter & Paged, options: AmountOptions, db: DbOrTx = getDb()): Promise<PaymentRow[]> {
   const rows = await db
     .select({
       id: payment.id,
@@ -321,9 +384,10 @@ export async function listPayments(filter: { partnerId?: number | null; from?: s
     .innerJoin(partner, eq(partner.id, payment.partnerId))
     .leftJoin(appUser, eq(appUser.id, payment.createdBy))
     .leftJoin(employee, eq(employee.id, appUser.employeeId))
-    .where(where.length > 0 ? and(...where) : undefined)
+    .where(paymentWhere(filter))
     .orderBy(desc(payment.paidOn), desc(payment.id))
-    .limit(clampLimit(filter.limit, 200));
+    .limit(clampLimit(filter.limit, 200))
+    .offset(filter.offset ?? 0);
   return rows.map((r) => ({ ...r, amount: options.includeAmount ? r.amount : null }));
 }
 

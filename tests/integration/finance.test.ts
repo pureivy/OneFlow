@@ -5,7 +5,7 @@ import { setTestClock } from "@/lib/clock";
 import { dec, toAmount } from "@/lib/decimal";
 import { UserError } from "@/lib/errors";
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, updatePurchaseOrder } from "@/modules/finance/purchase-service";
-import { getFinanceSummary, getPartnerBalances, getPartnerLedger, listOpenPurchaseLines, listPayments, listPurchaseInvoices, listPurchaseOrders, listSalesInvoices, listUnpricedReceipts } from "@/modules/finance/queries";
+import { getFinanceSummary, getPartnerBalances, getPartnerLedger, listOpenPurchaseLines, listPayments, listPurchaseInvoices, listPurchaseOrders, listSalesInvoices, listUnpricedReceipts, summarizePayments, summarizePurchaseInvoices, summarizeSalesInvoices } from "@/modules/finance/queries";
 import { createPayment, deletePayment } from "@/modules/finance/service";
 import { receivePurchase, setPurchaseReceiptPrice, type PurchaseLine } from "@/modules/inventory/operations";
 import { getAvailableQty } from "@/modules/inventory/queries";
@@ -220,6 +220,19 @@ describe("재무(M10)", () => {
     expect(hiddenPo.supplyAmount).toBeNull();
     expect(hiddenPo.lines[0]).toMatchObject({ unitPrice: null, hasPrice: true, receivedQty: "500.000", remainingQty: "0.000" });
     expect((await listPurchaseInvoices({}, AMOUNT))[0]).toMatchObject({ receiptNo: received.receiptNo, poNo: "PO-2612-0001", unitPrice: "4000.00", totalAmount: "2200000.00", itemName: "[샘플] 원재료 A" });
+
+    // ── 목록 쪽 나누기(2026-12-04): 조건 전체의 건수·합계, offset ──
+    expect(await summarizeSalesInvoices({}, AMOUNT)).toEqual({ count: 2, supply: "9480000.00", vat: "948000.00", total: "10428000.00" });
+    expect(await summarizeSalesInvoices({ from: D9, to: D9, partnerId: partners["C001"] }, AMOUNT)).toEqual({ count: 1, supply: "3480000.00", vat: "348000.00", total: "3828000.00" });
+    expect(await summarizeSalesInvoices({ partnerId: partners["V001"] }, AMOUNT)).toEqual({ count: 0, supply: "0.00", vat: "0.00", total: "0.00" });
+    expect(await summarizeSalesInvoices({}, hidden)).toEqual({ count: 2, supply: null, vat: null, total: null });
+    const newest = await listSalesInvoices({}, AMOUNT);
+    expect((await listSalesInvoices({ limit: 1, offset: 1 }, AMOUNT)).map((r) => r.id)).toEqual([newest[1].id]);
+    expect(await summarizePurchaseInvoices({ partnerId: partners["V001"] }, AMOUNT)).toEqual({ count: 1, supply: "2000000.00", vat: "200000.00", total: "2200000.00" });
+    expect(await summarizePurchaseInvoices({}, hidden)).toEqual({ count: 1, supply: null, vat: null, total: null });
+    expect(await summarizePayments({}, AMOUNT)).toEqual({ count: 2, receivedTotal: "6600000.00", paidTotal: "1200000.00" });
+    expect(await summarizePayments({ partnerId: partners["V001"] }, hidden)).toEqual({ count: 1, receivedTotal: null, paidTotal: null });
+    expect((await listPayments({ limit: 1, offset: 1 }, AMOUNT)).map((r) => r.direction)).toEqual([(await listPayments({}, AMOUNT))[1].direction]);
   });
 
   it("교환·샘플 출고는 매출을 만들지 않는다. 해외 거래처는 영세율이고 원화 환산 금액을 함께 저장한다", async () => {
