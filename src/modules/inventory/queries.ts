@@ -525,12 +525,26 @@ export const MOVEMENT_EXPORT_LIMIT = 200_000;
  * 최근 입출고 내역(원장). 최신순. `from`·`to`(서울 날짜, 양 끝 포함)는 M11 의 내보내기가 쓴다.
  * 화면은 `limit` 1,000건까지, 내보내기는 `MOVEMENT_EXPORT_LIMIT` 을 넘긴다.
  */
-export async function listMovements(filter: { limit?: number; itemType?: ItemType | "all"; warehouseId?: number | null; from?: string | null; to?: string | null } = {}, db: DbOrTx = getDb()) {
+/** 입출고 내역 조건. `q`는 품목 코드·이름의 부분 일치(목록 쪽 나누기, 2026-12-04). */
+export type MovementFilter = { itemType?: ItemType | "all"; warehouseId?: number | null; from?: string | null; to?: string | null; q?: string | null };
+
+function movementConditions(filter: MovementFilter): SQL | undefined {
   const conditions: (SQL | undefined)[] = [];
   if (filter.from) conditions.push(gte(stockLedger.movedAt, seoulStartOfDay(filter.from)));
   if (filter.to) conditions.push(lt(stockLedger.movedAt, seoulStartOfDay(addDays(filter.to, 1))));
   if (filter.itemType && filter.itemType !== "all") conditions.push(eq(item.itemType, filter.itemType));
   if (filter.warehouseId) conditions.push(eq(stockLedger.warehouseId, filter.warehouseId));
+  conditions.push(searchCondition(filter.q ?? undefined, [item.code, item.name]));
+  return and(...conditions);
+}
+
+/** 입출고 내역과 같은 조건의 건수(쪽 나누기). */
+export async function countMovements(filter: MovementFilter, db: DbOrTx = getDb()): Promise<number> {
+  const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(stockLedger).innerJoin(item, eq(item.id, stockLedger.itemId)).where(movementConditions(filter));
+  return r.n;
+}
+
+export async function listMovements(filter: MovementFilter & { limit?: number; offset?: number } = {}, db: DbOrTx = getDb()) {
   return db
     .select({
       id: stockLedger.id,
@@ -551,9 +565,10 @@ export async function listMovements(filter: { limit?: number; itemType?: ItemTyp
     .innerJoin(warehouse, eq(warehouse.id, stockLedger.warehouseId))
     .leftJoin(appUser, eq(appUser.id, stockLedger.actorUserId))
     .leftJoin(employee, eq(employee.id, appUser.employeeId))
-    .where(and(...conditions))
+    .where(movementConditions(filter))
     .orderBy(desc(stockLedger.id))
-    .limit(Math.min(Math.max(filter.limit ?? 200, 1), filter.limit === MOVEMENT_EXPORT_LIMIT ? MOVEMENT_EXPORT_LIMIT : 1000));
+    .limit(Math.min(Math.max(filter.limit ?? 200, 1), filter.limit === MOVEMENT_EXPORT_LIMIT ? MOVEMENT_EXPORT_LIMIT : 1000))
+    .offset(filter.offset ?? 0);
 }
 export type MovementRow = Awaited<ReturnType<typeof listMovements>>[number];
 

@@ -3,7 +3,9 @@ import Form from "next/form";
 import Link from "next/link";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Forbidden } from "@/components/ui/forbidden";
-import { Select } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
+import { Pager } from "@/components/ui/pager";
+import { PAGE_SIZE, parseDateParam, parsePageParam, parseTextParam, resolvePage } from "@/lib/paging";
 import { PageHeader } from "@/components/ui/page-header";
 import { LinkTabs, pickTab, type TabItem } from "@/components/ui/tabs";
 import { DownloadLink } from "@/modules/reports/components/download-link";
@@ -31,6 +33,7 @@ import {
   listBomItems,
   listItemBarcodeMap,
   listItemOptions,
+  countMovements,
   listMovements,
   listWarehouseOptions,
 } from "@/modules/inventory/queries";
@@ -42,11 +45,23 @@ export const metadata: Metadata = { title: "재고" };
 const TAB_KEYS = ["stock", "warehouses", "receive", "stocktake", "opening", "alerts", "bom", "moves"] as const;
 type TabKey = (typeof TAB_KEYS)[number];
 
-/** 현재고·실사·입출고 내역의 조건 줄(품목 유형·창고). 상태는 URL 에 둔다. */
-function StockFilter({ tab, itemType, warehouseId, warehouses }: { tab: TabKey; itemType: string; warehouseId: number | null; warehouses: { id: number; name: string }[] }) {
-  const filtered = itemType !== "all" || warehouseId !== null;
+/** 현재고·실사·입출고 내역의 조건 줄(품목 유형·창고, 입출고 내역은 기간·품목 검색도). 상태는 URL 에 둔다. */
+function StockFilter({
+  tab,
+  itemType,
+  warehouseId,
+  warehouses,
+  movement,
+}: {
+  tab: TabKey;
+  itemType: string;
+  warehouseId: number | null;
+  warehouses: { id: number; name: string }[];
+  movement?: { from: string | null; to: string | null; q: string | null };
+}) {
+  const filtered = itemType !== "all" || warehouseId !== null || Boolean(movement?.from || movement?.to || movement?.q);
   return (
-    <Form key={`${tab}|${itemType}|${warehouseId}`} action="/inventory" className="mb-4 flex flex-wrap items-end gap-2" role="search">
+    <Form key={`${tab}|${itemType}|${warehouseId}|${movement?.from}|${movement?.to}|${movement?.q}`} action="/inventory" className="mb-4 flex flex-wrap items-end gap-2" role="search" data-testid="stock-filter">
       <input type="hidden" name="tab" value={tab} />
       <Select name="type" defaultValue={itemType} aria-label="품목 유형" className="w-auto">
         <option value="all">유형 전체</option>
@@ -60,6 +75,13 @@ function StockFilter({ tab, itemType, warehouseId, warehouses }: { tab: TabKey; 
           <option key={w.id} value={w.id}>{w.name}</option>
         ))}
       </Select>
+      {movement ? (
+        <>
+          <Input type="date" name="from" aria-label="시작일" defaultValue={movement.from ?? ""} className="w-40" />
+          <Input type="date" name="to" aria-label="끝일" defaultValue={movement.to ?? ""} className="w-40" />
+          <Input type="search" name="q" aria-label="품목 코드·이름" placeholder="품목 코드·이름" defaultValue={movement.q ?? ""} maxLength={50} className="w-48" />
+        </>
+      ) : null}
       <Button type="submit" variant="secondary">조회</Button>
       {filtered ? <Link href={`/inventory?tab=${tab}`} className={buttonClass("ghost")}>초기화</Link> : null}
     </Form>
@@ -123,12 +145,21 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
         </>
       );
     } else {
-      const rows = await listMovements({ itemType, warehouseId, limit: 200 });
+      // 입출고 내역: 기간·품목 검색과 쪽 나누기(2026-12-04)
+      const movementFilter = { itemType, warehouseId, from: parseDateParam(params.from), to: parseDateParam(params.to), q: parseTextParam(params.q) };
+      const total = await countMovements(movementFilter);
+      const { page, offset } = resolvePage(parsePageParam(params.page), total);
+      const rows = await listMovements({ ...movementFilter, limit: PAGE_SIZE, offset });
       content = (
         <>
-          {filter}
+          <StockFilter tab={tab} itemType={itemType} warehouseId={warehouseId} warehouses={warehouses} movement={movementFilter} />
           <MovementList rows={rows} />
-          {rows.length === 200 ? <p className="mt-2 text-sm text-muted">최근 200건만 보여 줍니다. 조건을 좁혀 조회해 주세요.</p> : null}
+          <Pager
+            total={total}
+            page={page}
+            basePath="/inventory"
+            params={{ tab, type: itemType === "all" ? null : itemType, warehouse: warehouseId === null ? null : String(warehouseId), from: movementFilter.from, to: movementFilter.to, q: movementFilter.q }}
+          />
         </>
       );
     }

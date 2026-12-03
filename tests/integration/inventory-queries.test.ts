@@ -19,6 +19,7 @@ import {
   listExpiryAlerts,
   listFefoCandidates,
   listLongTermStock,
+  countMovements,
   listMovements,
   LONG_TERM_DAYS_KEY,
   planFefo,
@@ -368,5 +369,18 @@ describe("재고 조회·선입선출·BOM", () => {
     expect(rows[0].actorName).toMatch(/^\[테스트\] 직원/);
     expect(rows[1].actorName).toBeNull(); // 시드가 넣은 기초재고
     expect((await listMovements({ itemType: "packaging" })).map((r) => r.itemName)).toEqual(["[샘플] 포장재 박스"]);
+  });
+
+  it("입출고 내역의 건수·품목 검색·쪽 나누기(2026-12-04): 검색어의 % 는 글자 그대로, 건수는 목록과 같은 조건", async () => {
+    const all = await listMovements({ limit: 1000 });
+    expect(await countMovements({})).toBe(all.length);
+    const product1 = all.filter((r) => r.itemName === "[샘플] 제품 1").length;
+    expect(product1).toBeGreaterThan(1);
+    expect(await countMovements({ q: "제품 1" })).toBe(product1);
+    expect(await countMovements({ q: "fg-001" })).toBe(product1);
+    expect(await countMovements({ q: "%" })).toBe(0);
+    expect(await countMovements({ itemType: "packaging", q: "제품" })).toBe(0);
+    expect(await countMovements({ to: "2000-01-01" })).toBe(0);
+    expect((await listMovements({ limit: 1, offset: 1 })).map((r) => r.id)).toEqual([all[1].id]);
   });
 });

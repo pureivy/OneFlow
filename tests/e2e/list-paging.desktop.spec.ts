@@ -68,3 +68,14 @@ test("출고 완료 탭: 확정일 기간·거래처 조건과 쪽 이동, 조�
   await expect(page).toHaveURL(/tab=done.*from=2026-01-01.*to=2026-01-02/);
   await expect(page.getByTestId("pager-range")).toHaveText("총 0건");
 });
+
+test("입출고 내역: 품목 검색·기간 조건이 주소에 실리고 건수가 나온다", async ({ page }) => {
+  await login(page, "logisticsManager");
+  await page.goto("/inventory?tab=moves");
+  const filter = page.getByTestId("stock-filter");
+  await filter.getByLabel("품목 코드·이름").fill("FG-001");
+  await filter.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/tab=moves.*q=FG-001/);
+  const [{ n }] = await e2eQuery<{ n: number }>("select count(*)::int as n from stock_ledger l join item i on i.id = l.item_id where i.code ilike '%FG-001%'");
+  await expect(page.getByTestId("pager-range")).toContainText(`총 ${n.toLocaleString("ko-KR")}건`);
+});
