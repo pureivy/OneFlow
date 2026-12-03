@@ -46,7 +46,6 @@ export function OrderBoard({
   canEdit,
   showAmount,
   initialOrderId,
-  limited,
 }: {
   orders: BoardOrder[];
   customers: CustomerOption[];
@@ -58,7 +57,6 @@ export function OrderBoard({
   showAmount: boolean;
   /** 알림에서 넘어왔을 때 처음부터 열어 둘 발주 */
   initialOrderId: number | null;
-  limited: boolean;
 }) {
   const [panel, setPanel] = React.useState<PanelState>(() =>
     initialOrderId !== null && orders.some((o) => o.id === initialOrderId) ? { orderId: initialOrderId, nonce: 0 } : null,
@@ -67,7 +65,6 @@ export function OrderBoard({
   const close = React.useCallback(() => setPanel(null), []);
   const selected = panel && panel.orderId !== null ? (orders.find((o) => o.id === panel.orderId) ?? null) : null;
   const creating = panel !== null && panel.orderId === null;
-  const columns = showAmount ? 10 : 9;
 
   return (
     <>
@@ -136,11 +133,6 @@ export function OrderBoard({
                 </TR>
               )),
             )}
-            {limited ? (
-              <tr>
-                <td colSpan={columns} className="px-3 py-2 text-sm text-muted">발주가 많아 일부만 보여 줍니다. 조건을 좁혀 조회해 주세요.</td>
-              </tr>
-            ) : null}
           </TBody>
         </Table>
       )}

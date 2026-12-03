@@ -25,7 +25,7 @@ import { markAllNotificationsRead, markNotificationRead } from "@/modules/notifi
 import { listResponsibleByPosition, resolveResponsible } from "@/modules/org/position-queries";
 import { confirmHandover } from "@/modules/org/position-service";
 import type { WorkActor } from "@/modules/work/service";
-import { completionRate, getPeriodPlan, getTodayBoard, listDirectives, listRecurringTemplates, searchTasks } from "@/modules/work/task-queries";
+import { completionRate, countTasks, getPeriodPlan, getTodayBoard, listDirectives, listRecurringTemplates, searchTasks, summarizeTaskCounts } from "@/modules/work/task-queries";
 import {
   createDirective,
   createTask,
@@ -692,6 +692,14 @@ describe("현황판 업무 진행", () => {
     const week = await searchTasks({ positionIds: [pWorker], from: "2026-11-30", to: "2026-12-06", asOf: TODAY }, testDb());
     expect(week.map((r) => r.dueOn)).toEqual(["2026-11-30", TODAY, TODAY, TODAY, "2026-12-02", "2026-12-02"]);
     expect(await searchTasks({ positionIds: null, departmentId: salesHead.departmentId, status: "done", asOf: TODAY }, testDb())).toHaveLength(2);
+
+    // 목록 쪽 나누기(2026-12-04): DB 건수 = 같은 조건의 전체 행을 센 값, offset 은 같은 순서의 다음 행
+    for (const f of [{ positionIds: null }, { positionIds: null, status: "overdue" as const }, { positionIds: [pWorker] }, { positionIds: [] }]) {
+      const all = await searchTasks({ ...f, asOf: TODAY }, testDb());
+      expect(await summarizeTaskCounts({ ...f, asOf: TODAY }, testDb())).toEqual(countTasks(all));
+    }
+    const all = await searchTasks({ positionIds: null, asOf: TODAY }, testDb());
+    expect((await searchTasks({ positionIds: null, asOf: TODAY, limit: 1, offset: 1 }, testDb())).map((r) => r.id)).toEqual([all[1].id]);
   });
 });
 

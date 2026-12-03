@@ -334,6 +334,44 @@ export async function listOrderBoard(
   options: { includeAmount: boolean; demand?: OrderDemand },
   db: DbOrTx = getDb(),
 ): Promise<BoardOrder[]> {
+  const out = await collectBoardOrders(filter, asOf, options, BOARD_ORDER_LIMIT, db);
+  await attachOrderChanges(out, options.includeAmount, db);
+  return out;
+}
+
+/**
+ * 발주 보드의 한 쪽(쪽 나누기, 2026-12-04). 조건에 맞는 발주를 모두 판정한 뒤(상태 필터가 파생값이라 SQL 로 셀 수 없다)
+ * offset 부터 limit 건을 자르고, 변경 이력은 그 쪽의 발주만 읽는다.
+ */
+export async function listOrderBoardPage(
+  filter: BoardFilter,
+  asOf: string,
+  options: { includeAmount: boolean; demand?: OrderDemand },
+  paging: { offset: number; limit: number },
+  db: DbOrTx = getDb(),
+): Promise<{ orders: BoardOrder[]; total: number }> {
+  const all = await collectBoardOrders(filter, asOf, options, null, db);
+  const orders = all.slice(paging.offset, paging.offset + paging.limit);
+  // 알림에서 넘어온 발주(includeOrderId)는 어느 쪽을 보든 맨 위에 함께 보여 준다(패널이 열려야 한다).
+  const included = filter.includeOrderId ? all.find((o) => o.id === filter.includeOrderId) : undefined;
+  if (included && !orders.includes(included)) orders.unshift(included);
+  await attachOrderChanges(orders, options.includeAmount, db);
+  return { orders, total: all.length };
+}
+
+async function attachOrderChanges(out: BoardOrder[], includeAmount: boolean, db: DbOrTx): Promise<void> {
+  const changed = out.filter((o) => o.revision > 0).map((o) => o.id);
+  const changes = await listOrderChanges(changed, { includeAmount }, db);
+  for (const o of out) o.changes = changes.get(o.id) ?? [];
+}
+
+async function collectBoardOrders(
+  filter: BoardFilter,
+  asOf: string,
+  options: { includeAmount: boolean; demand?: OrderDemand },
+  cap: number | null,
+  db: DbOrTx,
+): Promise<BoardOrder[]> {
   const status = filter.status ?? "active";
   const conditions: (SQL | undefined)[] = [];
   if (status === "cancelled") conditions.push(eq(salesOrder.status, "cancelled"));
@@ -462,12 +500,8 @@ export async function listOrderBoard(
       lines,
       changes: [],
     });
-    if (out.length >= BOARD_ORDER_LIMIT) break;
+    if (cap !== null && out.length >= cap) break;
   }
-
-  const changed = out.filter((o) => o.revision > 0).map((o) => o.id);
-  const changes = await listOrderChanges(changed, { includeAmount: options.includeAmount }, db);
-  for (const o of out) o.changes = changes.get(o.id) ?? [];
   return out;
 }
 

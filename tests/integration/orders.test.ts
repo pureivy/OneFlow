@@ -30,6 +30,7 @@ import {
   getOrderSummary,
   listLeads,
   listOrderBoard,
+  listOrderBoardPage,
   listOrderChanges,
   productionRequirement,
 } from "@/modules/orders/queries";
@@ -294,6 +295,16 @@ describe("발주(M5)", () => {
       expect(board[0]).toMatchObject({ status: "needed", lines: [{ status: "needed", shortage: "80.000", remaining: "100.000" }] });
       const onlyLatePeriod = await listOrderBoard({ status: "active", dueFrom: "2026-12-10" }, TODAY, { includeAmount: true });
       expect(onlyLatePeriod.map((o) => o.lines[0].status)).toEqual(["needed"]);
+
+      // 쪽 나누기(2026-12-04): total 은 판정 뒤 조건에 맞는 전체, 쪽은 같은 순서로 자른다. 알림에서 연 발주는 어느 쪽이든 맨 위에.
+      const active = await listOrderBoard({ status: "active" }, TODAY, { includeAmount: true });
+      expect(active.length).toBeGreaterThan(1);
+      const second = await listOrderBoardPage({ status: "active" }, TODAY, { includeAmount: true }, { offset: 1, limit: 1 });
+      expect(second.total).toBe(active.length);
+      expect(second.orders.map((o) => o.id)).toEqual([active[1].id]);
+      const withOpened = await listOrderBoardPage({ status: "active", includeOrderId: active[0].id }, TODAY, { includeAmount: true }, { offset: 1, limit: 1 });
+      expect(withOpened.orders.map((o) => o.id)).toEqual([active[0].id, active[1].id]);
+      expect((await listOrderBoardPage({ status: "needed" }, TODAY, { includeAmount: true }, { offset: 0, limit: 100 })).total).toBe(1);
     });
 
     it("취소된 발주와 취소된 줄은 잔량에 들어가지 않는다", async () => {

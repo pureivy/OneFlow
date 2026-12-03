@@ -1,3 +1,5 @@
+import { Pager } from "@/components/ui/pager";
+import { PAGE_SIZE, parsePageParam, resolvePage } from "@/lib/paging";
 import type { Metadata } from "next";
 import Form from "next/form";
 import Link from "next/link";
@@ -22,12 +24,11 @@ import { OrderBoard } from "@/modules/orders/components/order-board";
 import { RequirementTable } from "@/modules/orders/components/requirement-table";
 import { BOARD_STATUS_FILTERS, BOARD_STATUS_FILTER_LABELS, LEAD_STAGE_LABELS } from "@/modules/orders/labels";
 import {
-  BOARD_ORDER_LIMIT,
   LEAD_STAGE_FILTERS,
   getOrderDemand,
   listCustomerOptions,
   listLeads,
-  listOrderBoard,
+  listOrderBoardPage,
   listPartnerItemPrices,
   listPositionOptions,
 } from "@/modules/orders/queries";
@@ -72,12 +73,18 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
     const filtered = status !== "active" || region !== "all" || partnerId !== null || dueFrom !== null || dueTo !== null;
 
     const demand = await getOrderDemand(todayStr);
-    const [orders, customers, items, prices] = await Promise.all([
-      listOrderBoard({ status, region, partnerId, dueFrom, dueTo, includeOrderId: openOrderId }, todayStr, { includeAmount: showAmount, demand }),
+    // 쪽 나누기(2026-12-04): 범위를 넘는 쪽이면 마지막 쪽을 다시 읽는다(전체 건수는 판정 뒤에야 안다).
+    const boardFilter = { status, region, partnerId, dueFrom, dueTo, includeOrderId: openOrderId };
+    const requestedPage = parsePageParam(params.page);
+    const loadPage = (p: number) => listOrderBoardPage(boardFilter, todayStr, { includeAmount: showAmount, demand }, { offset: (p - 1) * PAGE_SIZE, limit: PAGE_SIZE });
+    const [firstTry, customers, items, prices] = await Promise.all([
+      loadPage(requestedPage),
       listCustomerOptions(),
       canEdit ? listItemOptions() : Promise.resolve([]),
       canEdit ? listPartnerItemPrices() : Promise.resolve([]),
     ]);
+    const boardPage = resolvePage(requestedPage, firstTry.total);
+    const { orders, total: boardTotal } = boardPage.page === requestedPage ? firstTry : await loadPage(boardPage.page);
     // 파는 품목(완제품·반제품)만 고르게 한다.
     const sellable = items.filter((i) => i.itemType === "finished" || i.itemType === "semi").map((i) => ({ id: i.id, code: i.code, name: i.name, unit: i.unit }));
 
@@ -118,7 +125,12 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
           canEdit={canEdit}
           showAmount={showAmount}
           initialOrderId={openOrderId}
-          limited={orders.length >= BOARD_ORDER_LIMIT}
+        />
+        <Pager
+          total={boardTotal}
+          page={boardPage.page}
+          basePath="/orders"
+          params={{ status: status === "active" ? null : status, region: region === "all" ? null : region, partner: partnerId === null ? null : String(partnerId), from: dueFrom, to: dueTo }}
         />
       </>
     );

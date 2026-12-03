@@ -1,3 +1,5 @@
+import { Pager } from "@/components/ui/pager";
+import { PAGE_SIZE, parsePageParam, resolvePage } from "@/lib/paging";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
@@ -26,7 +28,7 @@ import {
   listDirectives,
   myPositionsFrom,
   searchTasks,
-  TASK_LIST_LIMIT,
+  summarizeTaskCounts,
   TASK_STATUS_FILTERS,
   type PeriodPlanRow,
   type TaskRow,
@@ -204,8 +206,12 @@ export default async function TasksPage({ searchParams }: PageProps<"/tasks">) {
   const from = view === "week" ? weekStartOf(query.date) : view === "month" ? monthStartOf(query.date) : undefined;
   const to = view === "week" ? addDays(from!, 6) : view === "month" ? monthEndOf(query.date) : undefined;
 
-  const rows = await searchTasks({ positionIds, departmentId, positionId, status, from, to, asOf: todayStr });
-  const counts = countTasks(rows);
+  // 목록 보기는 쪽 나누기(2026-12-04): 건수는 조건 전체를 DB 에서 세고, 한 쪽 100건만 읽는다. 주·월 보기는 기간 전체.
+  const taskFilter = { positionIds, departmentId, positionId, status, from, to, asOf: todayStr };
+  const listCounts = view === "list" ? await summarizeTaskCounts(taskFilter) : null;
+  const listPage = resolvePage(parsePageParam(sp.page), listCounts?.total ?? 0);
+  const rows = await searchTasks(view === "list" ? { ...taskFilter, limit: PAGE_SIZE, offset: listPage.offset } : taskFilter);
+  const counts = listCounts ?? countTasks(rows);
   const rate = completionRate(counts);
   const showPosition = positionId === null && (tab === "all" || myPositions.length > 1);
 
@@ -358,9 +364,7 @@ export default async function TasksPage({ searchParams }: PageProps<"/tasks">) {
             <ul className="flex flex-col divide-y divide-line rounded-lg border border-line bg-surface px-3" data-testid="task-list">
               {rows.map(renderItem)}
             </ul>
-            {rows.length >= TASK_LIST_LIMIT ? (
-              <p className="mt-2 text-sm text-muted">최근 {TASK_LIST_LIMIT}건까지만 보여 줍니다. 필터나 주·월 보기로 좁혀 보세요.</p>
-            ) : null}
+            <Pager total={counts.total} page={listPage.page} basePath="/tasks" params={Object.fromEntries(new URLSearchParams(tasksHref(query, {}, todayStr).split("?")[1] ?? ""))} />
           </>
         )
       ) : null}

@@ -38,7 +38,7 @@ export type TaskRow = {
 const director = alias(employee, "director");
 const doer = alias(employee, "doer");
 
-async function selectTasks(db: DbOrTx, where: SQL | undefined, asOf: string, order: SQL[], limit?: number): Promise<TaskRow[]> {
+async function selectTasks(db: DbOrTx, where: SQL | undefined, asOf: string, order: SQL[], limit?: number, offset = 0): Promise<TaskRow[]> {
   const query = db
     .select({
       id: task.id,
@@ -66,7 +66,7 @@ async function selectTasks(db: DbOrTx, where: SQL | undefined, asOf: string, ord
     .leftJoin(recurringTaskTemplate, eq(recurringTaskTemplate.id, task.recurringTemplateId))
     .where(where)
     .orderBy(...order);
-  const rows = limit === undefined ? await query : await query.limit(limit);
+  const rows = limit === undefined ? await query : await query.limit(limit).offset(offset);
   return rows.map((r) => ({ ...r, overdue: r.status === "todo" && r.dueOn !== null && r.dueOn < asOf }));
 }
 
@@ -148,13 +148,12 @@ export type TaskFilter = {
   to?: string;
   asOf: string;
   limit?: number;
+  offset?: number;
 };
 
 export const TASK_LIST_LIMIT = 200;
 
-/** /tasks 목록·주·월 보기. 목록은 미완료 먼저·기한 빠른 순, 기간 보기는 날짜순. */
-export async function searchTasks(filter: TaskFilter, db: DbOrTx = getDb()): Promise<TaskRow[]> {
-  if (filter.positionIds !== null && filter.positionIds.length === 0) return [];
+function taskConditions(filter: TaskFilter): SQL | undefined {
   const conditions: (SQL | undefined)[] = [
     filter.positionIds !== null ? inArray(task.positionId, filter.positionIds) : undefined,
     filter.departmentId ? eq(position.departmentId, filter.departmentId) : undefined,
@@ -165,11 +164,32 @@ export async function searchTasks(filter: TaskFilter, db: DbOrTx = getDb()): Pro
   if (filter.status === "todo") conditions.push(eq(task.status, "todo"));
   if (filter.status === "done") conditions.push(eq(task.status, "done"));
   if (filter.status === "overdue") conditions.push(and(eq(task.status, "todo"), lt(task.dueOn, filter.asOf)));
+  return and(...conditions);
+}
+
+/** 목록 보기의 건수(쪽 나누기, 2026-12-04): searchTasks 와 같은 조건 전체를 DB 에서 센다(목록의 한 쪽만 세지 않는다). */
+export async function summarizeTaskCounts(filter: TaskFilter, db: DbOrTx = getDb()): Promise<TaskCounts> {
+  if (filter.positionIds !== null && filter.positionIds.length === 0) return { total: 0, done: 0, todo: 0, overdue: 0 };
+  const [r] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      done: sql<number>`(count(*) filter (where ${task.status} = 'done'))::int`,
+      overdue: sql<number>`(count(*) filter (where ${task.status} = 'todo' and ${task.dueOn} < ${filter.asOf}))::int`,
+    })
+    .from(task)
+    .innerJoin(position, eq(position.id, task.positionId))
+    .where(taskConditions(filter));
+  return { total: r.total, done: r.done, todo: r.total - r.done, overdue: r.overdue };
+}
+
+/** /tasks 목록·주·월 보기. 목록은 미완료 먼저·기한 빠른 순, 기간 보기는 날짜순. */
+export async function searchTasks(filter: TaskFilter, db: DbOrTx = getDb()): Promise<TaskRow[]> {
+  if (filter.positionIds !== null && filter.positionIds.length === 0) return [];
   const ranged = filter.from !== undefined || filter.to !== undefined;
   const order = ranged
     ? [asc(task.dueOn), sql`${task.status} = 'done'`, asc(task.id)]
     : [sql`${task.status} = 'done'`, sql`${task.dueOn} asc nulls last`, desc(task.id)];
-  return selectTasks(db, and(...conditions), filter.asOf, order, filter.limit ?? (ranged ? undefined : TASK_LIST_LIMIT));
+  return selectTasks(db, taskConditions(filter), filter.asOf, order, filter.limit ?? (ranged ? undefined : TASK_LIST_LIMIT), filter.offset ?? 0);
 }
 
 export type TaskCounts = { total: number; done: number; todo: number; overdue: number };
