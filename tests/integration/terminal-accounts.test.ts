@@ -1,9 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { appUser, auditLog, session } from "@/db/schema";
+import { appUser, auditLog, employee, session } from "@/db/schema";
 import { createSession, getSessionUser, verifySecret } from "@/lib/auth-core";
 import { UserError } from "@/lib/errors";
-import { listTerminals, resetTerminalPassword, revokeTerminalSessions, setTerminalActive } from "@/modules/org/terminal-service";
+import { createTerminal, listTerminals, resetTerminalPassword, revokeTerminalSessions, setTerminalActive } from "@/modules/org/terminal-service";
 import { createTestUser, resetData, testDb } from "../helpers/db";
 
 /** M7 현장 단말 계정 관리: 사용 중지·세션 모두 끊기·비밀번호 재설정. 단말 계정(role = floor)만 받는다. */
@@ -74,5 +74,25 @@ describe("현장 단말 계정 관리(M7)", () => {
     await expect(testDb().transaction((tx) => revokeTerminalSessions(tx, { actor, userId: office }))).rejects.toThrow(/현장 단말 계정을 찾을 수 없습니다/);
     await expect(testDb().transaction((tx) => resetTerminalPassword(tx, { actor, userId: actor.id, password: "new-terminal-pass", now: NOW }))).rejects.toThrow(UserError);
     expect((await testDb().select().from(appUser).where(eq(appUser.id, office)))[0].isActive).toBe(true);
+  });
+  it("새 단말 계정: 단말 역할·직원 없음·첫 로그인 때 비밀번호 변경으로 만들고 감사에 남긴다", async () => {
+    const created = await testDb().transaction((tx) => createTerminal(tx, { actor, input: { loginId: "PAD02", displayName: "포장실 태블릿" }, password: "first-terminal-pass", now: NOW }));
+    const [row] = await testDb().select().from(appUser).where(eq(appUser.id, created.userId));
+    expect(row).toMatchObject({ loginId: "PAD02", displayName: "포장실 태블릿", role: "floor", employeeId: null, isAdmin: false, isActive: true, mustChangePassword: true });
+    expect(await verifySecret("first-terminal-pass", row.passwordHash)).toBe(true);
+    expect((await listTerminals(NOW)).map((t) => t.loginId)).toContain("PAD02");
+    const [audit] = await testDb().select().from(auditLog).where(and(eq(auditLog.action, "create"), eq(auditLog.entityId, String(created.userId))));
+    expect(audit.userId).toBe(actor.id);
+    expect(JSON.stringify(audit)).not.toContain(row.passwordHash);
+  });
+
+  it("새 단말 계정: 다른 계정의 로그인 ID 나 직원 사번과 겹치면 거부한다", async () => {
+    const [existing] = await testDb().select({ loginId: appUser.loginId }).from(appUser).where(eq(appUser.id, terminalId));
+    await expect(testDb().transaction((tx) => createTerminal(tx, { actor, input: { loginId: existing.loginId, displayName: "중복" }, password: "first-terminal-pass", now: NOW }))).rejects.toThrow(/이미 쓰고 있습니다/);
+    // 계정이 아직 없는 직원의 사번도 막는다(나중에 그 직원에게 계정을 발급할 수 없게 되므로).
+    const office = await createTestUser({ role: "staff", departmentFunction: "sales" });
+    await testDb().insert(employee).values({ employeeNo: "E9001", name: "계정 없는 직원", departmentId: office.departmentId });
+    await expect(testDb().transaction((tx) => createTerminal(tx, { actor, input: { loginId: "E9001", displayName: "중복" }, password: "first-terminal-pass", now: NOW }))).rejects.toThrow(/사번/);
+    await expect(testDb().transaction((tx) => createTerminal(tx, { actor, input: { loginId: "PAD03", displayName: "짧은 비번" }, password: "short", now: NOW }))).rejects.toThrow(/8자 이상/);
   });
 });

@@ -366,6 +366,7 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
     }),
   },
   // M7 현장 단말 계정 관리: user.manage = 대표(+시스템 관리자)
+  "src/modules/org/terminal-actions.ts#createTerminalAction": { expect: USER_MANAGE },
   "src/modules/org/terminal-actions.ts#setTerminalActiveAction": { expect: USER_MANAGE },
   "src/modules/org/terminal-actions.ts#revokeTerminalSessionsAction": { expect: USER_MANAGE },
   "src/modules/org/terminal-actions.ts#resetTerminalPasswordAction": { expect: USER_MANAGE },

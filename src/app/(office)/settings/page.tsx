@@ -55,7 +55,7 @@ export default async function SettingsPage() {
       ) : null}
       {can(user, "user.manage") ? (
         <Card className="mt-6 max-w-2xl" data-testid="terminal-settings">
-          <CardHeader title="현장 단말 계정" description="태블릿을 잃어버렸으면 사용 중지하거나 로그인을 끊고 비밀번호를 재설정합니다." />
+          <CardHeader title="현장 단말 계정" description="태블릿을 새로 들이면 단말 계정을 만들고, 잃어버렸으면 사용 중지하거나 로그인을 끊고 비밀번호를 재설정합니다." />
           <CardBody>
             <TerminalManager terminals={(await listTerminals(systemNow())).map((t) => ({ id: t.id, loginId: t.loginId, displayName: t.displayName, isActive: t.isActive, mustChangePassword: t.mustChangePassword, sessions: t.sessions }))} />
           </CardBody>
