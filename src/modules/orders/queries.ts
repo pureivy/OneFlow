@@ -350,11 +350,14 @@ export async function listOrderBoardPage(
   paging: { offset: number; limit: number },
   db: DbOrTx = getDb(),
 ): Promise<{ orders: BoardOrder[]; total: number }> {
-  const all = await collectBoardOrders(filter, asOf, options, null, db);
+  // 건수·쪽 경계는 조건만으로 정한다. 알림에서 넘어온 발주(includeOrderId)는 건수에 넣지 않고, 이 쪽에 없으면 맨 위에 덧붙인다(패널이 열려야 한다).
+  const { includeOrderId, ...conditions } = filter;
+  const all = await collectBoardOrders(conditions, asOf, options, null, db);
   const orders = all.slice(paging.offset, paging.offset + paging.limit);
-  // 알림에서 넘어온 발주(includeOrderId)는 어느 쪽을 보든 맨 위에 함께 보여 준다(패널이 열려야 한다).
-  const included = filter.includeOrderId ? all.find((o) => o.id === filter.includeOrderId) : undefined;
-  if (included && !orders.includes(included)) orders.unshift(included);
+  if (includeOrderId && !orders.some((o) => o.id === includeOrderId)) {
+    const included = all.find((o) => o.id === includeOrderId) ?? (await collectBoardOrders({}, asOf, options, null, db, includeOrderId))[0];
+    if (included) orders.unshift(included);
+  }
   await attachOrderChanges(orders, options.includeAmount, db);
   return { orders, total: all.length };
 }
@@ -371,6 +374,8 @@ async function collectBoardOrders(
   options: { includeAmount: boolean; demand?: OrderDemand },
   cap: number | null,
   db: DbOrTx,
+  /** 이 발주 하나만 읽는다(조건 무시) */
+  onlyOrderId?: number,
 ): Promise<BoardOrder[]> {
   const status = filter.status ?? "active";
   const conditions: (SQL | undefined)[] = [];
@@ -381,7 +386,7 @@ async function collectBoardOrders(
   if (filter.partnerId) conditions.push(eq(salesOrder.partnerId, filter.partnerId));
   if (filter.dueFrom) conditions.push(gte(salesOrder.dueOn, filter.dueFrom));
   if (filter.dueTo) conditions.push(lte(salesOrder.dueOn, filter.dueTo));
-  const where = filter.includeOrderId ? sql`(${and(...conditions) ?? sql`true`}) or ${salesOrder.id} = ${filter.includeOrderId}` : and(...conditions);
+  const where = onlyOrderId ? eq(salesOrder.id, onlyOrderId) : filter.includeOrderId ? sql`(${and(...conditions) ?? sql`true`}) or ${salesOrder.id} = ${filter.includeOrderId}` : and(...conditions);
   const newestFirst = status === "all" || status === "closed" || status === "cancelled";
 
   const orders = await db

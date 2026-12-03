@@ -34,3 +34,9 @@
 - 재고 기준 일수(`inventory_expiry_warning_days`·`inventory_long_term_days`)는 `/settings`의 "재고 기준 일수" 카드에서 `inventory.adjust` 권한자가 바꾼다(`saveInventorySettings`, 1~3650일).
 - `/labels`: 인쇄 대기·인쇄 여부를 저장하지 않는다. 최근 LOT(`listRecentLots`)에서 골라 `?ids=…&copies=…`로 같은 화면이 A4 3×8(70×37mm) 라벨 용지를 그린다. 인쇄 CSS 는 그 페이지의 `<style>`에만 있다(`@media print`에서 `.label-sheet`만 보이게). "use client" 파일의 상수는 서버 컴포넌트에서 값으로 쓸 수 없다(`MAX_LABEL_COPIES`는 `inventory/labels.ts`에 둔다).
 - 패드 화면의 숫자 입력은 `components/floor-keypad.tsx`의 `FloorKeypad`(수량·숫자)와 `FloorMessage`를 쓴다. 날짜·자유 사유만 입력란(높이 64px)을 쓴다.
+
+## 목록 쪽 나누기 (2026-12-04)
+
+- 공용 부품: `lib/paging.ts`(`PAGE_SIZE` 100, `parsePageParam`·`resolvePage`·`parseDateParam`·`parseTextParam`·`buildPageHref`·`pageNumbers`), `components/ui/pager.tsx`(`<Pager>`, 링크만), `components/ui/list-filter.tsx`(`<ListFilter>`, GET 폼 — `page`를 싣지 않아 조건을 바꾸면 1쪽). 조건 이름은 `from`·`to`·`partner`·`q`·`page`.
+- 조회 함수는 화면에 `limit: PAGE_SIZE, offset`을 받고, 건수(합계)는 같은 조건 함수를 쓰는 별도 함수가 센다. 범위를 넘는 쪽은 마지막 쪽.
+- 입출고 내역: `countMovements`, 조건에 `q`(품목 코드·이름 부분 일치, `searchCondition`이 `%`·`_`를 이스케이프)·기간.

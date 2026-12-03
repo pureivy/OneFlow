@@ -15,3 +15,9 @@
 - 발주 줄 목록은 폼이 JSON 한 칸(`lines`)으로 보낸다(`inventory/validators`의 `jsonLinesField`). 클라이언트 컴포넌트는 `validators.ts`가 아니라 `labels.ts`의 상수(`MAX_ORDER_LINES` 등)를 가져온다.
 - 현황판 연결: `orders/dashboard.ts`의 `loadOrderSummary(ctx)`(React `cache`)를 발주 패널(`dashboard/panels/orders.tsx`)과 `orderAttention`이 같이 쓴다.
 - E2E: 제품 1(FG-001)의 필요수량은 진행 중인 모든 발주의 합이다. 제품 1 발주를 만드는 스펙은 끝에 취소한다(`orders.desktop.spec.ts`의 `forceCancel`). 시연 시드의 [샘플] 발주는 제품 2 × 5(가용 20 안)라 제품 1 숫자를 건드리지 않는다.
+
+## 목록 쪽 나누기 (2026-12-04)
+
+- 공용 부품: `lib/paging.ts`(`PAGE_SIZE` 100, `parsePageParam`·`resolvePage`·`parseDateParam`·`parseTextParam`·`buildPageHref`·`pageNumbers`), `components/ui/pager.tsx`(`<Pager>`, 링크만), `components/ui/list-filter.tsx`(`<ListFilter>`, GET 폼 — `page`를 싣지 않아 조건을 바꾸면 1쪽). 조건 이름은 `from`·`to`·`partner`·`q`·`page`.
+- 조회 함수는 화면에 `limit: PAGE_SIZE, offset`을 받고, 건수(합계)는 같은 조건 함수를 쓰는 별도 함수가 센다. 범위를 넘는 쪽은 마지막 쪽.
+- 발주 보드: `listOrderBoardPage` — 상태가 파생값이라 조건에 맞는 발주를 모두 판정한 뒤 자른다. 알림에서 연 발주(`includeOrderId`)는 건수·쪽 경계에 넣지 않고, 보고 있는 쪽에 없으면 맨 위에 덧붙인다(조건 밖의 발주도 그 하나만 따로 읽는다). 요청마다 조건에 맞는 발주 전체를 판정하므로 "전체"·"종결" 보기는 발주가 수천 건 쌓이면 느려질 수 있다(그때는 판정 결과를 줄이는 SQL 선거름을 더한다). `listOrderBoard`(200건)는 테스트·다른 용도로 남겼다.

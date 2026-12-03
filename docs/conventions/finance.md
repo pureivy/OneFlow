@@ -18,3 +18,9 @@
 - 생산 원가의 "원가 미확정 자재 포함": `getWorkOrderExecution`의 `cost.hasUncostedMaterial`·`uncostedLotNos`(완료 감사 기록의 `uncostedLotIds`에서 읽는다. 금액 권한자만). `/production` 지시 상세의 원가 아래에 경고로 나온다. 매출 목록에는 `has_uncosted`가 "원가 미확정 포함" 배지로 나온다.
 - 시연 시드: 이력 단계(`demo-history.ts`)의 출고 확정·단가 있는 구매 입고가 매출·매입을 자동으로 만든다. `demo-finance.ts`(이력 뒤, `history: true`)가 지급 1건(첫 입고의 매입 합계)·입금 1건(첫 매출의 합계)·진행 중인 구매발주 1건(원재료 A 400kg, 입고 전)을 service 로 더한다. 금액은 지어내지 않고 이력이 만든 문서에서 읽는다. 검산은 `tests/integration/seed-demo-history.test.ts`(미수금 2,178,000 · 미지급금 1,320,000).
 - E2E: DB 를 함께 쓰므로 잔액은 절대값이 아니라 SQL 로 읽은 "전" 값과의 차이로 단언한다(`finance.desktop.spec.ts`, `full-flow.spec.ts` 9~10번). 매입은 지울 수 없어 `finance.desktop.spec.ts`는 같은 금액을 지급으로 등록해 미지급금을 되돌리고 반제품 1(SF-001)만 쓴다(LOT 2개·구매 입고 2건·지급 1건이 E2E DB 에 남는다). 구매발주를 만드는 스펙은 끝에 종결·취소한다(열려 있으면 패드 입고 화면에 발주 타일이 남는다).
+
+## 목록 쪽 나누기 (2026-12-04)
+
+- 공용 부품: `lib/paging.ts`(`PAGE_SIZE` 100, `parsePageParam`·`resolvePage`·`parseDateParam`·`parseTextParam`·`buildPageHref`·`pageNumbers`), `components/ui/pager.tsx`(`<Pager>`, 링크만), `components/ui/list-filter.tsx`(`<ListFilter>`, GET 폼 — `page`를 싣지 않아 조건을 바꾸면 1쪽). 조건 이름은 `from`·`to`·`partner`·`q`·`page`.
+- 조회 함수는 화면에 `limit: PAGE_SIZE, offset`을 받고, 건수(합계)는 같은 조건 함수를 쓰는 별도 함수가 센다. 범위를 넘는 쪽은 마지막 쪽.
+- 재무: `summarizeSalesInvoices`·`summarizePurchaseInvoices`(건수·공급가·부가세·합계)·`summarizePayments`(건수·입금·지급), 금액 권한이 없으면 금액 null. `/finance`의 CSV 링크는 고른 기간(`from`·`to`)을 넘긴다.

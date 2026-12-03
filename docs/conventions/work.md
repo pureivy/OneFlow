@@ -12,3 +12,9 @@
 - **알림**: 사건형만 저장한다(종은 15초 자동 갱신 대상이 아니다. 화면을 옮기거나 새로 고칠 때, `/dashboard`의 자동 갱신 때 바뀐다). 쓰기는 `notification/service.ts`의 `notify(tx, …)` 하나(업무지시 `task_directive`, 인수인계 확정 `handover`). 종(`NotificationBell`)은 사무 레이아웃이 `OfficeShell`의 `bell` 로 넘긴다. 조건형 경고는 저장하지 않고 `dashboard/attention.ts`의 `ATTENTION_SOURCES`에 출처 함수를 더한다.
 - **현황판 패널**: `dashboard/panels/<이름>.tsx` 파일 1개 = 패널 1개, `dashboard/registry.ts`의 `DASHBOARD_PANELS`에 한 줄. `zone: "top"`은 "주의 필요"와 숫자뿐이다(390 첫 화면). 범위는 `scopeFor(user)`(대표·관리자 = 전체, 부서장 = 자기 부서, 직원 = 본인)이고 패널·출처가 `ctx.scope`를 스스로 지킨다. 여러 패널이 쓰는 조회는 `dashboard/loaders.ts`(React `cache`)로 요청당 한 번만.
 - E2E: 날짜를 건너뛰는 스펙이 표식(`daily_jobs_through`)을 앞당겨 둘 수 있으므로 업무 E2E 는 절대 건수가 아니라 자기가 만든 데이터의 전후 차이를 본다.
+
+## 목록 쪽 나누기 (2026-12-04)
+
+- 공용 부품: `lib/paging.ts`(`PAGE_SIZE` 100, `parsePageParam`·`resolvePage`·`parseDateParam`·`parseTextParam`·`buildPageHref`·`pageNumbers`), `components/ui/pager.tsx`(`<Pager>`, 링크만), `components/ui/list-filter.tsx`(`<ListFilter>`, GET 폼 — `page`를 싣지 않아 조건을 바꾸면 1쪽). 조건 이름은 `from`·`to`·`partner`·`q`·`page`.
+- 조회 함수는 화면에 `limit: PAGE_SIZE, offset`을 받고, 건수(합계)는 같은 조건 함수를 쓰는 별도 함수가 센다. 범위를 넘는 쪽은 마지막 쪽.
+- 업무 목록 보기: `summarizeTaskCounts`(조건 전체의 건수·완료·지연을 DB 에서. 전에는 읽은 200건만 셌다). 주·월 보기는 기간 전체를 그대로 읽는다.

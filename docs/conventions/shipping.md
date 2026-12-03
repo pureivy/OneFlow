@@ -19,3 +19,10 @@
 - **사무 등록의 재전송 방지**: `createShipmentAction`(`office.shipment.create`)과 `createReturnAction`(`office.return.create`)은 사무 구매 입고처럼 `withPadRequest`로 감싼다. 요청 번호는 `/shipments` 페이지가 발급해 `ShipmentBoard`가 상태로 들고(폼이 다시 만들어져도·자동 갱신으로 새 prop 이 와도 유지), **성공한 응답의 `nextRequestId`로만** 바꾼다. 번호를 브라우저에서 만들지 않는 이유: LAN 은 HTTP 라 `crypto.randomUUID()`를 쓸 수 없다. 순서는 권한 → zod(`requestId` 포함) → `withPadRequest`(`shipping-actions.test.ts`).
 - 화면: `/shipments`(탭 `plan`·`done`·`returns`, `?sh=ID`로 출고 패널), `/floor/ship`(`?id=`). 권한은 조회 `shipment.view`, 계획·배송·취소 `shipment.plan`, 반품·교환 `return.manage`, 패드 `requireFloorWorker()` + `shipment.scan`.
 - E2E: `ship.floor.spec.ts`는 SF-001 에 자기 LOT 2개를 만들어 전부 내보낸 뒤 1kg 씩 반품(재입고)으로 돌려받고 끝낸다(재고 화면의 "LOT N개"는 잔고 0 인 LOT 을 세지 않는데 `inventory.desktop.spec.ts`가 원장의 LOT 수와 맞춰 보기 때문이다 — E2E 에서 SF-001 의 LOT 을 0 으로 남기지 않는다). **`full-flow.spec.ts`는 시드 재고(제품 1·원재료 A·부재료 B·포장재)를 실제로 써 버리므로 Playwright 프로젝트 `full-flow`(다른 네 프로젝트에 `dependencies`)로 맨 마지막에 한 번만 돈다.** 그 뒤에 도는 스펙을 만들지 않는다. 이 스펙만 다시 돌릴 때는 `pnpm test:e2e --project=full-flow --no-deps`(DB 는 실행마다 초기화된다).
+
+## 목록 쪽 나누기 (2026-12-04)
+
+- 공용 부품: `lib/paging.ts`(`PAGE_SIZE` 100, `parsePageParam`·`resolvePage`·`parseDateParam`·`parseTextParam`·`buildPageHref`·`pageNumbers`), `components/ui/pager.tsx`(`<Pager>`, 링크만), `components/ui/list-filter.tsx`(`<ListFilter>`, GET 폼 — `page`를 싣지 않아 조건을 바꾸면 1쪽). 조건 이름은 `from`·`to`·`partner`·`q`·`page`.
+- 조회 함수는 화면에 `limit: PAGE_SIZE, offset`을 받고, 건수(합계)는 같은 조건 함수를 쓰는 별도 함수가 센다. 범위를 넘는 쪽은 마지막 쪽.
+- 출고 완료 탭: `countShipments`, 조건 `confirmedFrom`·`confirmedTo`(확정 시각의 서울 날짜, 양 끝 포함)·`partnerId`. 계획 탭은 예정일순 그대로(200건 한도 문구 유지).
+- 출고 패널을 열고 닫는 링크(`?sh=`)는 지금 탭의 조건과 쪽을 함께 싣는다(`ShipmentBoard`의 `listParams`·`listPage`). 패널을 열어도 뒤의 목록이 1쪽으로 돌아가지 않는다.

@@ -304,6 +304,12 @@ describe("발주(M5)", () => {
       expect(second.orders.map((o) => o.id)).toEqual([active[1].id]);
       const withOpened = await listOrderBoardPage({ status: "active", includeOrderId: active[0].id }, TODAY, { includeAmount: true }, { offset: 1, limit: 1 });
       expect(withOpened.orders.map((o) => o.id)).toEqual([active[0].id, active[1].id]);
+      expect(withOpened.total).toBe(active.length);
+      // 조건 밖의 발주(취소 조건에는 없는 진행 중 발주)를 알림으로 열면: 건수는 조건만, 그 발주는 맨 위에 덧붙는다
+      const outside = await listOrderBoardPage({ status: "cancelled", includeOrderId: active[0].id }, TODAY, { includeAmount: true }, { offset: 0, limit: 100 });
+      const cancelled = await listOrderBoard({ status: "cancelled" }, TODAY, { includeAmount: true });
+      expect(outside.total).toBe(cancelled.length);
+      expect(outside.orders.map((o) => o.id)).toEqual([active[0].id, ...cancelled.map((o) => o.id)]);
       expect((await listOrderBoardPage({ status: "needed" }, TODAY, { includeAmount: true }, { offset: 0, limit: 100 })).total).toBe(1);
     });
 

@@ -11,6 +11,7 @@ import { Field } from "@/components/ui/label";
 import { SidePanel } from "@/components/ui/side-panel";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { dec, formatAmount, formatQty } from "@/lib/decimal";
+import { buildPageHref } from "@/lib/paging";
 import { ActionForm, ActionSubmit } from "@/modules/master/components/action-form";
 import { PanelSection } from "@/modules/master/components/master-parts";
 import { cancelShipmentAction, createReturnAction, createShipmentAction, inspectReturnAction, reallocateShipmentAction, receiveReturnAction, saveShipmentInfoAction } from "../actions";
@@ -541,6 +542,8 @@ export function ShipmentBoard({
   canViewAmount,
   today,
   requestIds: initialRequestIds,
+  listParams = {},
+  listPage = 1,
 }: {
   tab: ShipTab;
   shipments: ShipmentView[];
@@ -558,12 +561,18 @@ export function ShipmentBoard({
   today: string;
   /** 서버가 발급한 요청 번호(출고계획 등록·반품 접수의 재전송 방지). 폼이 다시 만들어져도 유지되도록 여기서 들고 있는다 */
   requestIds: { shipment: string; salesReturn: string };
+  /** 지금 탭의 목록 조건(출고 완료 탭의 기간·거래처)과 쪽. 패널을 열고 닫아도 목록이 그대로 있게 주소에 함께 싣는다 */
+  listParams?: Record<string, string | null>;
+  listPage?: number;
 }) {
   const router = useRouter();
   const [create, setCreate] = React.useState<CreateState>(null);
   // 자동 갱신으로 새 prop 이 와도 쓰던 번호를 유지하고, 성공한 뒤에만 응답의 다음 번호로 바꾼다.
   const [requestIds, setRequestIds] = React.useState(initialRequestIds);
-  const href = (id: number | null, target: ShipTab = tab) => `/shipments?tab=${target}${id === null ? "" : `&sh=${id}`}`;
+  const href = (id: number | null, target: ShipTab = tab) =>
+    target === tab
+      ? buildPageHref("/shipments", { tab: target, ...listParams, sh: id === null ? null : String(id) }, listPage)
+      : `/shipments?tab=${target}${id === null ? "" : `&sh=${id}`}`;
   const closeDetail = () => router.push(href(null), { scroll: false });
   const refresh = () => router.refresh();
 
