@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
 import {
   item,
   lot,
@@ -22,7 +22,7 @@ import {
   type ShipmentStatus,
   type StatementSnapshot,
 } from "@/db/schema";
-import { addDays, seoulDate } from "@/lib/clock";
+import { addDays, seoulDate, seoulStartOfDay } from "@/lib/clock";
 import { getDb, type DbOrTx } from "@/lib/db";
 import { dec, toQty } from "@/lib/decimal";
 import { getSetting } from "@/lib/settings";
@@ -108,19 +108,43 @@ export type ShipmentView = {
   lines: ShipmentLineView[];
 };
 
-export type ShipmentFilter = { view?: "open" | "confirmed" | "all"; ids?: readonly number[]; plannedUntil?: string; limit?: number };
+export type ShipmentFilter = {
+  view?: "open" | "confirmed" | "all";
+  ids?: readonly number[];
+  plannedUntil?: string;
+  /** 확정일(서울 날짜, 양 끝 포함) — 출고 완료 목록의 조건(2026-12-04) */
+  confirmedFrom?: string | null;
+  confirmedTo?: string | null;
+  partnerId?: number | null;
+  limit?: number;
+  offset?: number;
+};
 export const SHIPMENT_LIST_LIMIT = 200;
+
+function shipmentConditions(filter: ShipmentFilter): SQL | undefined {
+  const conditions: (SQL | undefined)[] = [];
+  const view = filter.view ?? "open";
+  if (filter.ids) conditions.push(inArray(shipment.id, [...filter.ids]));
+  else if (view === "open") conditions.push(inArray(shipment.status, ["planned", "picking"]));
+  else if (view === "confirmed") conditions.push(eq(shipment.status, "confirmed"));
+  if (filter.plannedUntil) conditions.push(lte(shipment.plannedOn, filter.plannedUntil));
+  if (filter.confirmedFrom) conditions.push(gte(shipment.confirmedAt, seoulStartOfDay(filter.confirmedFrom)));
+  if (filter.confirmedTo) conditions.push(lt(shipment.confirmedAt, seoulStartOfDay(addDays(filter.confirmedTo, 1))));
+  if (filter.partnerId) conditions.push(eq(shipment.partnerId, filter.partnerId));
+  return and(...conditions);
+}
+
+/** 출고 목록과 같은 조건의 건수(쪽 나누기). */
+export async function countShipments(filter: ShipmentFilter, db: DbOrTx = getDb()): Promise<number> {
+  if (filter.ids && filter.ids.length === 0) return 0;
+  const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(shipment).where(shipmentConditions(filter));
+  return r.n;
+}
 
 /** 출고 목록(줄·할당·스캔 포함). 미확정은 예정일 빠른 순, 그 밖은 최근 순. */
 export async function listShipments(filter: ShipmentFilter, asOf: string, options: { includeAmount: boolean }, db: DbOrTx = getDb()): Promise<ShipmentView[]> {
-  const conditions: (SQL | undefined)[] = [];
   const view = filter.view ?? "open";
-  if (filter.ids) {
-    if (filter.ids.length === 0) return [];
-    conditions.push(inArray(shipment.id, [...filter.ids]));
-  } else if (view === "open") conditions.push(inArray(shipment.status, ["planned", "picking"]));
-  else if (view === "confirmed") conditions.push(eq(shipment.status, "confirmed"));
-  if (filter.plannedUntil) conditions.push(lte(shipment.plannedOn, filter.plannedUntil));
+  if (filter.ids && filter.ids.length === 0) return [];
 
   const heads = await db
     .select({ s: shipment, partnerName: partner.name, orderNo: salesOrder.orderNo, statementNo: transactionStatement.statementNo, snapshot: transactionStatement.snapshot })
@@ -128,9 +152,10 @@ export async function listShipments(filter: ShipmentFilter, asOf: string, option
     .innerJoin(partner, eq(partner.id, shipment.partnerId))
     .leftJoin(salesOrder, eq(salesOrder.id, shipment.salesOrderId))
     .leftJoin(transactionStatement, eq(transactionStatement.shipmentId, shipment.id))
-    .where(and(...conditions))
+    .where(shipmentConditions(filter))
     .orderBy(...(view === "open" ? [asc(shipment.plannedOn), asc(shipment.id)] : [desc(shipment.id)]))
-    .limit(filter.limit ?? SHIPMENT_LIST_LIMIT);
+    .limit(filter.limit ?? SHIPMENT_LIST_LIMIT)
+    .offset(filter.offset ?? 0);
   if (heads.length === 0) return [];
   const ids = heads.map((h) => h.s.id);
 

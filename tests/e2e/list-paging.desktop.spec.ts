@@ -56,3 +56,15 @@ test("매출·매입 목록에 조건 폼·조회 합계·쪽 이동이 있다",
   await expect(page.getByTestId("list-filter").getByLabel("매입처")).toBeVisible();
   await expect(page.getByTestId("list-summary")).toBeVisible();
 });
+
+test("출고 완료 탭: 확정일 기간·거래처 조건과 쪽 이동, 조건이 주소에 남는다", async ({ page }) => {
+  await login(page, "logisticsStaff");
+  await page.goto("/shipments?tab=done");
+  const filter = page.getByTestId("list-filter");
+  await expect(filter.getByLabel("거래처")).toBeVisible();
+  await filter.getByLabel("시작일").fill("2026-01-01");
+  await filter.getByLabel("끝일").fill("2026-01-02");
+  await filter.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/tab=done.*from=2026-01-01.*to=2026-01-02/);
+  await expect(page.getByTestId("pager-range")).toHaveText("총 0건");
+});

@@ -16,7 +16,7 @@ import { completeWorkOrder, registerProductionResult, startWorkOrder } from "@/m
 import { createWorkOrder, releaseWorkOrder } from "@/modules/production/service";
 import { WRONG_ITEM_MESSAGE } from "@/modules/shipping/labels";
 import { CONFIRMED_SALE_CANCEL_MESSAGE, cancelShipment, confirmShipment, createReturn, createShipment, inspectReturn, pickShipment, reallocateShipment, receiveReturn, resetPick, saveShipmentInfo } from "@/modules/shipping/service";
-import { getShipment, getShippingSummary, getStatement, listReturns, listShippableOrders, listShipments, resolveShipScan } from "@/modules/shipping/ship-queries";
+import { countShipments, getShipment, getShippingSummary, getStatement, listReturns, listShippableOrders, listShipments, resolveShipScan } from "@/modules/shipping/ship-queries";
 import { computeStatementAmounts } from "@/modules/shipping/statement";
 import { createFieldWorker, createTestUser, resetAndSeed, testDb } from "../helpers/db";
 import { holdLock, waitForLockWaiters } from "../helpers/locks";
@@ -215,6 +215,19 @@ describe("출고·물류(M9)", () => {
     expect(demand.byLine.has(o.lines[0].id)).toBe(false);
     const [board] = await listOrderBoard({ status: "closed" }, D9, { includeAmount: false });
     expect(board.lines[0]).toMatchObject({ shipped: "316.000", remaining: "0.000" });
+
+    // ── 출고 완료 목록의 조건·쪽 나누기(2026-12-04): 확정일은 서울 날짜, 그날 23:59 확정도 그날에 든다 ──
+    const confirmedList = await listShipments({ view: "confirmed" }, D9, { includeAmount: false });
+    expect(confirmedList).toHaveLength(2);
+    const older = confirmedList[1];
+    await testDb().update(shipment).set({ confirmedAt: new Date("2026-12-01T23:59:00+09:00") }).where(eq(shipment.id, older.id));
+    expect(await countShipments({ view: "confirmed", confirmedFrom: TODAY, confirmedTo: TODAY })).toBe(1);
+    expect(await countShipments({ view: "confirmed", confirmedFrom: "2026-12-02", confirmedTo: D9 })).toBe(1);
+    expect(await countShipments({ view: "confirmed", confirmedTo: "2026-11-30" })).toBe(0);
+    expect(await countShipments({ view: "confirmed", partnerId: partners["C001"] })).toBe(2);
+    expect(await countShipments({ view: "confirmed", partnerId: partners["V001"] })).toBe(0);
+    expect(await countShipments({ view: "open" })).toBe(0);
+    expect((await listShipments({ view: "confirmed", limit: 1, offset: 1 }, D9, { includeAmount: false })).map((r) => r.id)).toEqual([older.id]);
   });
 
   it("동시에 만든 출고계획 2건의 할당 합계는 재고를 넘지 않는다(커넥션 2개가 품목 잠금에서 만난다)", async () => {
