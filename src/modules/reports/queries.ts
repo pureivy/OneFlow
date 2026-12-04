@@ -35,6 +35,7 @@ async function loadInvoices(range: DateRange, db: DbOrTx) {
     .select({
       id: salesInvoice.id,
       kind: salesInvoice.kind,
+      shipmentId: salesInvoice.shipmentId,
       recognizedOn: salesInvoice.recognizedOn,
       partnerId: salesInvoice.partnerId,
       partnerCode: partner.code,
@@ -89,15 +90,15 @@ export async function getPartnerProfitability(range: DateRange, options: AmountO
   if (!options.includeAmount) return null;
   const invoices = await loadInvoices(range, db);
   const groups = new Map<number, { code: string; name: string; sales: Big; cost: Big; uncosted: boolean; saleCount: number; returnCount: number }>();
+  const cancelledInRange = new Set(invoices.filter((i) => i.kind === "cancel").map((i) => i.shipmentId));
   for (const inv of invoices) {
     const g = groups.get(inv.partnerId) ?? { code: inv.partnerCode, name: inv.partnerName, sales: dec(0), cost: dec(0), uncosted: false, saleCount: 0, returnCount: 0 };
     g.sales = g.sales.plus(inv.supplyAmountKrw);
     g.cost = g.cost.plus(inv.costAmount);
     if (inv.hasUncosted) g.uncosted = true;
-    if (inv.kind === "sale") g.saleCount += 1;
-    // 매출 취소(2026-12-04)는 건수에서 한 건을 뺀다(금액은 음수 행이 상쇄한다)
-    else if (inv.kind === "cancel") g.saleCount -= 1;
-    else g.returnCount += 1;
+    // 매출 취소(2026-12-04): 같은 기간 안에서 취소된 매출은 세지 않고, 취소 행 자체도 세지 않는다(금액은 음수 행이 상쇄한다)
+    if (inv.kind === "sale") g.saleCount += cancelledInRange.has(inv.shipmentId) ? 0 : 1;
+    else if (inv.kind === "return") g.returnCount += 1;
     groups.set(inv.partnerId, g);
   }
   const rows = [...groups.entries()]

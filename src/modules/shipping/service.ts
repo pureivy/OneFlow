@@ -362,6 +362,8 @@ export type PickInput = {
   qty: string;
   /** "더 오래된 LOT 있음" 경고를 보고도 계속하겠다는 선택 */
   acceptOlderLot?: boolean;
+  /** 담을 출고 줄(사무 PC 확정이 할당 행의 줄을 그대로 지정한다). 비우면 남은 수량이 있는 첫 줄 */
+  shipmentLineId?: number;
 };
 
 export type PickResult = { pickId: number; lineId: number; itemName: string; lotNo: string; pickedQty: string; linePicked: string; linePlanned: string; fefoOverridden: boolean };
@@ -392,7 +394,9 @@ export async function pickShipment(tx: Tx, args: { actor: Actor; employeeId: num
 
   const picks = await loadPicks(tx, lines.map((l) => l.id));
   const pickedOf = (lineId: number) => picks.filter((p) => p.shipmentLineId === lineId).reduce((s, p) => s.plus(p.pickedQty), dec(0));
-  const line = sameItem.find((l) => dec(l.plannedQty).gt(pickedOf(l.id))) ?? sameItem[0];
+  const targeted = input.shipmentLineId !== undefined ? sameItem.find((l) => l.id === input.shipmentLineId) : undefined;
+  if (input.shipmentLineId !== undefined && !targeted) throw new UserError(WRONG_ITEM_MESSAGE);
+  const line = targeted ?? sameItem.find((l) => dec(l.plannedQty).gt(pickedOf(l.id))) ?? sameItem[0];
   const room = dec(line.plannedQty).minus(pickedOf(line.id));
   if (qty.gt(room)) throw new UserError(`남은 수량을 넘습니다. ${line.itemName}: 계획 ${formatQty(line.plannedQty)}, 남은 수량 ${formatQty(room.lt(0) ? 0 : room)} ${line.unit}`);
 
@@ -720,16 +724,21 @@ export async function officeConfirmShipment(
 ): Promise<ConfirmResult> {
   const { actor, today, now } = args;
   const reason = requireReason(args.reason);
-  const head = await lockShipment(tx, args.shipmentId, { withOrder: false });
+  // 잠금 순서는 다른 경로와 같게 발주 → 출고 → 품목(pickShipment·confirmShipment 의 다시 잠금은 이미 잡은 행이라 기다리지 않는다)
+  const head = await lockShipment(tx, args.shipmentId, { withOrder: true });
   if (head.status === "confirmed") throw new UserError("이미 확정된 출고입니다.");
   if (head.status === "cancelled") throw new UserError("취소된 출고입니다.");
   const lines = await loadLines(tx, head.id);
-  const picks = await loadPicks(tx, lines.map((l) => l.id));
-  for (const p of picks) {
+  const lineIds = lines.map((l) => l.id);
+  // 할당 행마다 그 줄로 담는다. 담기가 다른 행의 할당을 바꿀 수 있어 매번 다시 읽는다.
+  for (const pickId of (await loadPicks(tx, lineIds)).map((p) => p.id)) {
+    const p = (await loadPicks(tx, lineIds)).find((row) => row.id === pickId);
+    if (!p) continue;
     const rest = dec(p.allocatedQty).minus(p.pickedQty);
     if (rest.lte(0)) continue;
-    await pickShipment(tx, { actor, employeeId: null, input: { shipmentId: head.id, lotId: p.lotId, warehouseId: p.warehouseId, qty: toQty(rest), acceptOlderLot: true }, today, now });
+    await pickShipment(tx, { actor, employeeId: null, input: { shipmentId: head.id, shipmentLineId: p.shipmentLineId, lotId: p.lotId, warehouseId: p.warehouseId, qty: toQty(rest), acceptOlderLot: true }, today, now });
   }
+  const picks = await loadPicks(tx, lineIds);
   if (!picks.some((p) => dec(p.allocatedQty).gt(0) || dec(p.pickedQty).gt(0))) throw new UserError("할당된 재고가 없습니다. \"다시 할당\"으로 재고를 잡은 뒤 확정해 주세요.");
   const result = await confirmShipment(tx, { actor, employeeId: null, shipmentId: head.id, partial: args.partial, today, now });
   await tx.update(shipment).set({ officeConfirmReason: reason }).where(eq(shipment.id, head.id));

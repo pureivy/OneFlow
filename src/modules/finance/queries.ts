@@ -562,12 +562,21 @@ export type FinanceSummary = {
   byItem: { itemId: number; name: string; qty: string; unit: string; amountKrw: string }[];
 };
 
+/**
+ * 기간 안 매출 건수: sale 행 중 같은 기간 안에 취소(cancel) 행이 있는 것을 뺀다(2026-12-04). 다른 달 매출을 이번 달에 취소한 행은
+ * 세지 않는다(금액은 음수 행이 이번 달에서 상쇄하지만 건수가 음수가 되지 않게). 지난 달의 건수는 바뀌지 않는다.
+ */
+export function countLiveSales(rows: { kind: string; shipmentId: number | null }[]): number {
+  const cancelled = new Set(rows.filter((r) => r.kind === "cancel").map((r) => r.shipmentId));
+  return rows.filter((r) => r.kind === "sale" && !cancelled.has(r.shipmentId)).length;
+}
+
 /** 현황판의 매출·미수금·미지급금. 매출은 sales_invoice 의 인식일(= 출고 확정일, 반품은 검수완료일) 기준이다. 금액 권한이 없으면 null. */
 export async function getFinanceSummary(asOf: string, options: AmountOptions, db: DbOrTx = getDb()): Promise<FinanceSummary | null> {
   if (!options.includeAmount) return null;
   const monthFrom = `${asOf.slice(0, 7)}-01`;
   const invoices = await db
-    .select({ kind: salesInvoice.kind, recognizedOn: salesInvoice.recognizedOn, partnerId: salesInvoice.partnerId, partnerName: partner.name, supplyAmountKrw: salesInvoice.supplyAmountKrw, lines: salesInvoice.lines })
+    .select({ kind: salesInvoice.kind, shipmentId: salesInvoice.shipmentId, recognizedOn: salesInvoice.recognizedOn, partnerId: salesInvoice.partnerId, partnerName: partner.name, supplyAmountKrw: salesInvoice.supplyAmountKrw, lines: salesInvoice.lines })
     .from(salesInvoice)
     .innerJoin(partner, eq(partner.id, salesInvoice.partnerId))
     .where(and(gte(salesInvoice.recognizedOn, monthFrom), lte(salesInvoice.recognizedOn, asOf)))
@@ -591,7 +600,7 @@ export async function getFinanceSummary(asOf: string, options: AmountOptions, db
   return {
     salesToday: toAmount(total(invoices.filter((r) => r.recognizedOn === asOf))),
     salesMonth: toAmount(total(invoices)),
-    salesMonthCount: invoices.filter((r) => r.kind === "sale").length - invoices.filter((r) => r.kind === "cancel").length,
+    salesMonthCount: countLiveSales(invoices),
     receivable: balances.receivable,
     payable: balances.payable,
     byPartner: [...partners.entries()].filter(([, g]) => g.amount.gt(0)).sort((a, b) => b[1].amount.cmp(a[1].amount) || a[0] - b[0]).slice(0, 5).map(([partnerId, g]) => ({ partnerId, name: g.name, amountKrw: toAmount(g.amount) })),

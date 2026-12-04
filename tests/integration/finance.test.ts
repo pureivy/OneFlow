@@ -6,7 +6,7 @@ import { setTestClock } from "@/lib/clock";
 import { dec, toAmount } from "@/lib/decimal";
 import { UserError } from "@/lib/errors";
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, updatePurchaseOrder } from "@/modules/finance/purchase-service";
-import { getFinanceSummary, getPartnerBalances, getPartnerLedger, listOpenPurchaseLines, listPayments, listPurchaseInvoices, listPurchaseOrders, listSalesInvoices, listUnpricedReceipts, summarizePayments, summarizePurchaseInvoices, summarizeSalesInvoices } from "@/modules/finance/queries";
+import { getFinanceSummary, getPartnerBalances, getPartnerLedger, listOpenPurchaseLines, listPayments, listPurchaseInvoices, listPurchaseOrders, listSalesInvoices, listUnpricedReceipts, summarizePayments, summarizePurchaseInvoices, summarizeSalesInvoices, countLiveSales } from "@/modules/finance/queries";
 import { createPayment, deletePayment } from "@/modules/finance/service";
 import { cancelPurchaseReceipt, correctPurchaseReceiptPrice, receivePurchase, setPurchaseReceiptPrice, type PurchaseLine } from "@/modules/inventory/operations";
 import { getAvailableQty } from "@/modules/inventory/queries";
@@ -398,6 +398,9 @@ describe("재무(M10)", () => {
     expect(office.reason).toBe("[테스트] 매출 취소 뒤 다시 확정");
     // 월 매출 건수: 매출 2 − 취소 1
     expect((await getFinanceSummary(D9, AMOUNT))!.salesMonthCount).toBe(1);
+    // 다른 달 매출을 이번 달에 취소하면 이번 달 건수는 음수가 아니라 0 이다(취소 행은 세지 않는다)
+    expect(countLiveSales([{ kind: "cancel", shipmentId: 1 }])).toBe(0);
+    expect(countLiveSales([{ kind: "sale", shipmentId: 1 }, { kind: "cancel", shipmentId: 1 }, { kind: "sale", shipmentId: 2 }, { kind: "return", shipmentId: null }])).toBe(1);
   });
 
   it("입고 취소(2026-12-04): 재고 adjust −, 매입은 오늘 날짜 되돌림 행, 자동 종결된 발주는 다시 열린다. LOT 을 쓴 입고·이미 취소된 입고는 거부", async () => {
