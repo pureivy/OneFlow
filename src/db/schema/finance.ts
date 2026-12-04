@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
   date,
@@ -33,6 +34,10 @@ import { salesReturn, shipment } from "./shipping";
 export const SALES_INVOICE_KINDS = ["sale", "return"] as const;
 /** sale = 출고 확정으로 생긴 매출(금액 ≥ 0), return = 반품 검수로 생긴 음수 매출(금액 ≤ 0) */
 export type SalesInvoiceKind = (typeof SALES_INVOICE_KINDS)[number];
+
+export const PURCHASE_INVOICE_KINDS = ["purchase", "reversal"] as const;
+/** purchase = 매입(금액 ≥ 0), reversal = 입고 취소·단가 정정으로 원 매입을 되돌린 음수 행(금액 ≤ 0, reverses_id 필수) */
+export type PurchaseInvoiceKind = (typeof PURCHASE_INVOICE_KINDS)[number];
 
 export const PURCHASE_ORDER_STATUSES = ["open", "closed", "cancelled"] as const;
 /** open = 진행 중(입고를 받는다), closed = 종결(입고 완료 또는 사람이 마감), cancelled = 취소 */
@@ -253,9 +258,14 @@ export const purchaseReceipt = pgTable(
     note: text("note"),
     createdBy: integer("created_by").references(() => appUser.id),
     actingEmployeeId: integer("acting_employee_id").references(() => employee.id),
+    /** 입고 취소(2026-12-04, 그 LOT 에 다른 이동이 없을 때만). 재고는 adjust −, 매입은 되돌림 행. 이 행은 남기고 누계·목록에서 뺀다 */
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancelledBy: integer("cancelled_by").references(() => appUser.id),
+    cancelReason: text("cancel_reason"),
     ...timestamps,
   },
   (t) => [
+    check("purchase_receipt_cancel_check", sql`(${t.cancelledAt} is null) = (${t.cancelReason} is null)`),
     foreignKey({ name: "purchase_receipt_lot_item_fk", columns: [t.lotId, t.itemId], foreignColumns: [lot.id, lot.itemId] }),
     foreignKey({
       name: "purchase_receipt_po_line_item_fk",
@@ -285,8 +295,16 @@ export const purchaseInvoice = pgTable(
     id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
     purchaseReceiptId: integer("purchase_receipt_id")
       .notNull()
-      .unique()
       .references(() => purchaseReceipt.id),
+    /**
+     * purchase = 매입, reversal = 되돌림(2026-12-04: 입고 취소·단가 정정. 원 매입의 금액을 음수로, 날짜는 되돌린 날).
+     * 입고당 "되돌려지지 않은 purchase" 는 하나다(service 가 입고 행 잠금으로 지킨다).
+     */
+    kind: text("kind").$type<PurchaseInvoiceKind>().notNull().default("purchase"),
+    /** reversal 이 되돌린 매입(그 매입당 1건) */
+    reversesId: integer("reverses_id").references((): AnyPgColumn => purchaseInvoice.id),
+    /** 이 매입을 만들 때의 단가(단가 정정 뒤에도 원 행의 단가가 남도록. 0016 이전 행은 입고의 단가로 채웠다) */
+    unitPrice: amount("unit_price"),
     /** 공급처(입고의 공급처와 같다. 잔액 집계를 조인 없이 하려고 옮겨 적는다) */
     partnerId: integer("partner_id")
       .notNull()
@@ -299,7 +317,13 @@ export const purchaseInvoice = pgTable(
     ...timestamps,
   },
   (t) => [
-    check("purchase_invoice_amount_check", sql`${t.supplyAmount} >= 0 and ${t.vatAmount} >= 0`),
+    check("purchase_invoice_kind_check", sql`${t.kind} in ('purchase','reversal')`),
+    check(
+      "purchase_invoice_amount_check",
+      sql`(${t.kind} = 'purchase' and ${t.reversesId} is null and ${t.supplyAmount} >= 0 and ${t.vatAmount} >= 0) or (${t.kind} = 'reversal' and ${t.reversesId} is not null and ${t.supplyAmount} <= 0 and ${t.vatAmount} <= 0)`,
+    ),
+    uniqueIndex("purchase_invoice_reverses_uq").on(t.reversesId),
+    index("purchase_invoice_receipt_idx").on(t.purchaseReceiptId),
     check("purchase_invoice_total_check", sql`${t.totalAmount} = ${t.supplyAmount} + ${t.vatAmount}`),
     index("purchase_invoice_partner_idx").on(t.partnerId, t.invoicedOn),
     index("purchase_invoice_invoiced_idx").on(t.invoicedOn),

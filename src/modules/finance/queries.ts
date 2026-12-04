@@ -16,6 +16,7 @@ import {
   type PaymentDirection,
   type PurchaseOrderStatus,
   type SalesInvoiceKind,
+  type PurchaseInvoiceKind,
 } from "@/db/schema";
 import { getDb, type DbOrTx } from "@/lib/db";
 import { dec, toAmount, toQty } from "@/lib/decimal";
@@ -156,6 +157,11 @@ export type PurchaseInvoiceRow = {
   qty: string;
   poNo: string | null;
   unitPrice: string | null;
+  /** purchase = 매입, reversal = 입고 취소·단가 정정의 되돌림(음수) */
+  kind: PurchaseInvoiceKind;
+  receiptId: number;
+  /** 단가 정정할 수 있는 행(되돌려지지 않은 매입이고 입고가 취소되지 않음) */
+  live: boolean;
   supplyAmount: string | null;
   vatAmount: string | null;
   totalAmount: string | null;
@@ -199,7 +205,10 @@ export async function listPurchaseInvoices(
       unit: item.unit,
       qty: purchaseReceipt.qty,
       poNo: purchaseOrder.poNo,
-      unitPrice: purchaseReceipt.unitPrice,
+      unitPrice: sql<string | null>`coalesce(${purchaseInvoice.unitPrice}, ${purchaseReceipt.unitPrice})`,
+      kind: purchaseInvoice.kind,
+      receiptId: purchaseReceipt.id,
+      live: sql<boolean>`(${purchaseInvoice.kind} = 'purchase' and ${purchaseReceipt.cancelledAt} is null and not exists (select 1 from purchase_invoice r where r.reverses_id = ${purchaseInvoice.id}))`,
       supplyAmount: purchaseInvoice.supplyAmount,
       vatAmount: purchaseInvoice.vatAmount,
       totalAmount: purchaseInvoice.totalAmount,
@@ -471,7 +480,7 @@ export async function getPartnerLedger(partnerId: number, asOf: string, options:
   // 차례로 읽는다(트랜잭션을 받아도 한 커넥션에 질의를 겹쳐 보내지 않는다).
   const sales = await db.select({ id: salesInvoice.id, date: salesInvoice.recognizedOn, kind: salesInvoice.kind, ref: salesInvoice.invoiceNo, note: salesInvoice.note, total: salesInvoice.totalAmountKrw }).from(salesInvoice).where(and(eq(salesInvoice.partnerId, partnerId), lte(salesInvoice.recognizedOn, asOf)));
   const purchases = await db
-    .select({ id: purchaseInvoice.id, date: purchaseInvoice.invoicedOn, ref: purchaseReceipt.receiptNo, itemName: item.name, total: purchaseInvoice.totalAmount })
+    .select({ id: purchaseInvoice.id, date: purchaseInvoice.invoicedOn, kind: purchaseInvoice.kind, ref: purchaseReceipt.receiptNo, itemName: item.name, total: purchaseInvoice.totalAmount })
     .from(purchaseInvoice)
     .innerJoin(purchaseReceipt, eq(purchaseReceipt.id, purchaseInvoice.purchaseReceiptId))
     .innerJoin(item, eq(item.id, purchaseReceipt.itemId))
@@ -480,7 +489,7 @@ export async function getPartnerLedger(partnerId: number, asOf: string, options:
   type Raw = Omit<PartnerLedgerEntry, "receivable" | "payable"> & { order: number; id: number };
   const raw: Raw[] = [
     ...sales.map((s): Raw => ({ key: `s${s.id}`, id: s.id, order: 0, date: s.date, kind: s.kind === "sale" ? "sale" : "return", ref: s.ref, note: s.note, receivableDelta: s.total, payableDelta: null })),
-    ...purchases.map((p): Raw => ({ key: `p${p.id}`, id: p.id, order: 1, date: p.date, kind: "purchase", ref: p.ref, note: p.itemName, receivableDelta: null, payableDelta: p.total })),
+    ...purchases.map((p): Raw => ({ key: `p${p.id}`, id: p.id, order: 1, date: p.date, kind: "purchase", ref: p.ref, note: p.kind === "reversal" ? `${p.itemName} (되돌림)` : p.itemName, receivableDelta: null, payableDelta: p.total })),
     ...payments.map((p): Raw =>
       p.direction === "in"
         ? { key: `m${p.id}`, id: p.id, order: 2, date: p.date, kind: "receipt_in", ref: p.method, note: p.note, receivableDelta: toAmount(dec(p.amount).times(-1)), payableDelta: null }
@@ -527,13 +536,13 @@ export async function listUnpricedReceipts(db: DbOrTx = getDb()): Promise<Unpric
     .leftJoin(purchaseOrder, eq(purchaseOrder.id, purchaseOrderLine.purchaseOrderId))
     .leftJoin(appUser, eq(appUser.id, purchaseReceipt.createdBy))
     .leftJoin(employee, sql`${employee.id} = coalesce(${purchaseReceipt.actingEmployeeId}, ${appUser.employeeId})`)
-    .where(isNull(purchaseReceipt.unitPrice))
+    .where(and(isNull(purchaseReceipt.unitPrice), isNull(purchaseReceipt.cancelledAt)))
     .orderBy(asc(purchaseReceipt.receivedOn), asc(purchaseReceipt.id))
     .limit(500);
 }
 
 export async function countUnpricedReceipts(db: DbOrTx = getDb()): Promise<number> {
-  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(purchaseReceipt).where(isNull(purchaseReceipt.unitPrice));
+  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(purchaseReceipt).where(and(isNull(purchaseReceipt.unitPrice), isNull(purchaseReceipt.cancelledAt)));
   return row?.n ?? 0;
 }
 

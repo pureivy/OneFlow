@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   lot,
   partner,
@@ -280,7 +280,54 @@ export async function hasSalesInvoiceForShipment(tx: Tx, shipmentId: number): Pr
  * - 입고에 단가가 없으면 만들지 않는다(null). 이미 있으면 그것을 돌려준다(입고당 1건 — 유니크가 2차 방어).
  * - 공급가 = 수량 × 단가(원 단위 반올림), 부가세 = 국내 공급처 10%(원 단위 반올림)·해외 공급처 0. 매입일 = 입고일.
  */
-export async function createPurchaseInvoiceForReceipt(tx: Tx, args: { actor: Actor; receiptId: number; now: Date }): Promise<{ id: number; totalAmount: string; replayed: boolean } | null> {
+/** 입고의 살아 있는 매입(kind = purchase 이고 되돌림 행이 없는 것). 입고당 하나다. */
+async function livePurchaseInvoice(tx: Tx, receiptId: number) {
+  const [row] = await tx
+    .select({ id: purchaseInvoice.id, partnerId: purchaseInvoice.partnerId, supplyAmount: purchaseInvoice.supplyAmount, vatAmount: purchaseInvoice.vatAmount, totalAmount: purchaseInvoice.totalAmount, unitPrice: purchaseInvoice.unitPrice })
+    .from(purchaseInvoice)
+    .where(
+      and(
+        eq(purchaseInvoice.purchaseReceiptId, receiptId),
+        eq(purchaseInvoice.kind, "purchase"),
+        sql`not exists (select 1 from purchase_invoice r where r.reverses_id = ${purchaseInvoice.id})`,
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * 입고의 살아 있는 매입을 되돌린다(2026-12-04: 입고 취소·단가 정정). 원 매입은 그대로 두고 금액을 음수로 뒤집은 reversal 1행을 더한다.
+ * 날짜는 되돌린 날(지난 달의 매입·미지급금은 바뀌지 않는다). 살아 있는 매입이 없으면(단가 미입력 입고) null.
+ * 호출하는 쪽이 입고 행을 FOR UPDATE 로 잠근 뒤 부른다.
+ */
+export async function reversePurchaseInvoiceForReceipt(
+  tx: Tx,
+  args: { actor: Actor; receiptId: number; invoicedOn: string; reason: string; now: Date },
+): Promise<{ id: number; reversedId: number; totalAmount: string } | null> {
+  const live = await livePurchaseInvoice(tx, args.receiptId);
+  if (!live) return null;
+  const neg = (v: string) => toAmount(dec(v).times(-1));
+  const values = { supplyAmount: neg(live.supplyAmount), vatAmount: neg(live.vatAmount), totalAmount: neg(live.totalAmount) };
+  const [created] = await tx
+    .insert(purchaseInvoice)
+    .values({ purchaseReceiptId: args.receiptId, partnerId: live.partnerId, kind: "reversal", reversesId: live.id, unitPrice: live.unitPrice, invoicedOn: args.invoicedOn, ...values, createdBy: args.actor.id, createdAt: args.now, updatedAt: args.now })
+    .returning({ id: purchaseInvoice.id });
+  await writeAudit(tx, {
+    actor: args.actor,
+    action: "create",
+    entityTable: "purchase_invoice",
+    entityId: created.id,
+    after: { kind: "reversal", reversesId: live.id, purchaseReceiptId: args.receiptId, invoicedOn: args.invoicedOn, ...values },
+    reason: args.reason,
+  });
+  return { id: created.id, reversedId: live.id, totalAmount: values.totalAmount };
+}
+
+export async function createPurchaseInvoiceForReceipt(
+  tx: Tx,
+  args: { actor: Actor; receiptId: number; now: Date; /** 매입일(기본: 입고일). 단가 정정의 새 매입은 정정한 날 */ invoicedOn?: string },
+): Promise<{ id: number; totalAmount: string; replayed: boolean } | null> {
   const [receipt] = await tx
     .select({ id: purchaseReceipt.id, partnerId: purchaseReceipt.partnerId, qty: purchaseReceipt.qty, unitPrice: purchaseReceipt.unitPrice, receivedOn: purchaseReceipt.receivedOn, receiptNo: purchaseReceipt.receiptNo, region: partner.region })
     .from(purchaseReceipt)
@@ -289,8 +336,9 @@ export async function createPurchaseInvoiceForReceipt(tx: Tx, args: { actor: Act
     .limit(1);
   if (!receipt) throw new Error(`구매 입고 ${args.receiptId} 를 찾을 수 없습니다.`);
   if (receipt.unitPrice === null) return null;
-  const [existing] = await tx.select({ id: purchaseInvoice.id, totalAmount: purchaseInvoice.totalAmount }).from(purchaseInvoice).where(eq(purchaseInvoice.purchaseReceiptId, receipt.id)).limit(1);
-  if (existing) return { ...existing, replayed: true };
+  const existing = await livePurchaseInvoice(tx, receipt.id);
+  if (existing) return { id: existing.id, totalAmount: existing.totalAmount, replayed: true };
+  const invoicedOn = args.invoicedOn ?? receipt.receivedOn;
 
   const supply = dec(receipt.qty).times(receipt.unitPrice).round(0, 1);
   const vat = receipt.region === "overseas" ? zero() : supply.times(VAT_RATE).round(0, 1);
@@ -299,14 +347,14 @@ export async function createPurchaseInvoiceForReceipt(tx: Tx, args: { actor: Act
   const values = { supplyAmount: toAmount(supply), vatAmount: toAmount(vat), totalAmount: toAmount(supply.plus(vat)) };
   const [created] = await tx
     .insert(purchaseInvoice)
-    .values({ purchaseReceiptId: receipt.id, partnerId: receipt.partnerId, invoicedOn: receipt.receivedOn, ...values, createdBy: args.actor.id, createdAt: args.now, updatedAt: args.now })
+    .values({ purchaseReceiptId: receipt.id, partnerId: receipt.partnerId, kind: "purchase", unitPrice: receipt.unitPrice, invoicedOn, ...values, createdBy: args.actor.id, createdAt: args.now, updatedAt: args.now })
     .returning({ id: purchaseInvoice.id });
   await writeAudit(tx, {
     actor: args.actor,
     action: "create",
     entityTable: "purchase_invoice",
     entityId: created.id,
-    after: { purchaseReceiptId: receipt.id, receiptNo: receipt.receiptNo, partnerId: receipt.partnerId, invoicedOn: receipt.receivedOn, unitPrice: receipt.unitPrice, ...values },
+    after: { purchaseReceiptId: receipt.id, receiptNo: receipt.receiptNo, partnerId: receipt.partnerId, invoicedOn, unitPrice: receipt.unitPrice, ...values },
   });
   return { id: created.id, totalAmount: values.totalAmount, replayed: false };
 }

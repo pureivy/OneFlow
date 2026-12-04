@@ -174,7 +174,7 @@ async function loadPurchaseDocs(range: DateRange, db: DbOrTx): Promise<EcountSou
     .select({ n: sql<number>`count(*)::int` })
     .from(purchaseReceipt)
     .leftJoin(purchaseInvoice, eq(purchaseInvoice.purchaseReceiptId, purchaseReceipt.id))
-    .where(and(isNull(purchaseInvoice.id), gte(purchaseReceipt.receivedOn, range.from), lte(purchaseReceipt.receivedOn, range.to)));
+    .where(and(isNull(purchaseInvoice.id), isNull(purchaseReceipt.cancelledAt), gte(purchaseReceipt.receivedOn, range.from), lte(purchaseReceipt.receivedOn, range.to)));
   const rows = await db
     .select({
       invoicedOn: purchaseInvoice.invoicedOn,
@@ -187,7 +187,7 @@ async function loadPurchaseDocs(range: DateRange, db: DbOrTx): Promise<EcountSou
       itemName: item.name,
       spec: item.spec,
       qty: purchaseReceipt.qty,
-      unitPrice: purchaseReceipt.unitPrice,
+      unitPrice: sql<string | null>`coalesce(${purchaseInvoice.unitPrice}, ${purchaseReceipt.unitPrice})`,
       supplyAmount: purchaseInvoice.supplyAmount,
       vatAmount: purchaseInvoice.vatAmount,
       warehouseCode: warehouse.code,
@@ -197,7 +197,15 @@ async function loadPurchaseDocs(range: DateRange, db: DbOrTx): Promise<EcountSou
     .innerJoin(partner, eq(partner.id, purchaseInvoice.partnerId))
     .innerJoin(item, eq(item.id, purchaseReceipt.itemId))
     .innerJoin(warehouse, eq(warehouse.id, purchaseReceipt.warehouseId))
-    .where(and(gte(purchaseInvoice.invoicedOn, range.from), lte(purchaseInvoice.invoicedOn, range.to)))
+    .where(
+      and(
+        gte(purchaseInvoice.invoicedOn, range.from),
+        lte(purchaseInvoice.invoicedOn, range.to),
+        // 되돌림 행과 되돌려진 매입은 넣지 않는다(입고 취소·단가 정정, 2026-12-04 — 정정한 새 매입만 나간다. 이미 넘긴 자료는 이카운트에서 직접 고친다)
+        eq(purchaseInvoice.kind, "purchase"),
+        sql`not exists (select 1 from purchase_invoice r where r.reverses_id = ${purchaseInvoice.id})`,
+      ),
+    )
     .orderBy(asc(purchaseInvoice.invoicedOn), asc(purchaseReceipt.receiptNo), asc(purchaseInvoice.partnerId), asc(purchaseInvoice.id));
 
   type Group = { doc: EcountDoc; supply: ReturnType<typeof dec>; vat: ReturnType<typeof dec> };

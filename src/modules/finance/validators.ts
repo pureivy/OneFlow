@@ -127,3 +127,10 @@ export const receiptPriceSchema = z.object({
   receiptId: requiredId("구매 입고를 찾을 수 없습니다."),
   unitPrice: amountText("단가", { vowel: true }),
 });
+
+/** 입고 단가 정정(2026-12-04): 매입을 되돌리고 새 단가로 다시 만든다. 사유 필수 */
+export const correctReceiptPriceSchema = z.object({
+  receiptId: requiredId("구매 입고를 찾을 수 없습니다."),
+  unitPrice: amountText("단가", { vowel: true }),
+  reason: reasonText,
+});

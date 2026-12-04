@@ -62,6 +62,8 @@ export async function listPurchaseReceipts(filter: { limit?: number } = {}, opti
       qty: purchaseReceipt.qty,
       unitPrice: purchaseReceipt.unitPrice,
       supplierLotNo: purchaseReceipt.supplierLotNo,
+      cancelledAt: purchaseReceipt.cancelledAt,
+      cancelReason: purchaseReceipt.cancelReason,
       actorName: sql<string | null>`coalesce(${employee.name}, ${appUser.displayName}, ${appUser.loginId})`,
     })
     .from(purchaseReceipt)

@@ -184,11 +184,19 @@ describe("purchase_order · purchase_order_line", () => {
 });
 
 describe("purchase_invoice", () => {
-  it("입고당 매입 1건, 합계 = 공급가 + 부가세, 금액은 0 이상", async () => {
+  it("매입 합계 = 공급가 + 부가세, 매입은 0 이상·되돌림(reversal)은 0 이하이고 원 매입당 1건", async () => {
     await run(sql`insert into purchase_receipt (receipt_no, partner_id, item_id, warehouse_id, qty, unit_price, received_on) values ('RC-1', 2, 2, 1, 500, 4000, '2026-12-09')`);
     const base = sql`insert into purchase_invoice (purchase_receipt_id, partner_id, invoiced_on, supply_amount, vat_amount, total_amount)`;
     await run(sql`${base} values (1, 2, '2026-12-09', 2000000, 200000, 2200000)`);
-    await rejects(sql`${base} values (1, 2, '2026-12-09', 2000000, 200000, 2200000)`, /purchase_invoice_purchase_receipt_id_unique/);
+    // 입고당 "살아 있는 매입 1건"은 service 가 입고 행 잠금으로 지킨다(2026-12-04 — 단가 정정이 같은 입고에 새 매입을 만든다).
+    // DB 는 되돌림의 모양만 본다: reversal 은 reverses_id 필수·금액 ≤ 0, purchase 는 reverses_id 없음, 원 매입당 되돌림 1건.
+    const rev = sql`insert into purchase_invoice (purchase_receipt_id, partner_id, kind, reverses_id, invoiced_on, supply_amount, vat_amount, total_amount)`;
+    await rejects(sql`${rev} values (1, 2, 'reversal', null, '2026-12-10', -2000000, -200000, -2200000)`, /purchase_invoice_amount_check/);
+    await rejects(sql`${rev} values (1, 2, 'reversal', 1, '2026-12-10', 2000000, 200000, 2200000)`, /purchase_invoice_amount_check/);
+    await rejects(sql`${rev} values (1, 2, 'purchase', 1, '2026-12-10', 0, 0, 0)`, /purchase_invoice_amount_check/);
+    await rejects(sql`${rev} values (1, 2, 'void', 1, '2026-12-10', 0, 0, 0)`, /purchase_invoice_(kind|amount)_check/);
+    await run(sql`${rev} values (1, 2, 'reversal', 1, '2026-12-10', -2000000, -200000, -2200000)`);
+    await rejects(sql`${rev} values (1, 2, 'reversal', 1, '2026-12-10', -2000000, -200000, -2200000)`, /purchase_invoice_reverses_uq/);
     await rejects(sql`${base} values (99, 2, '2026-12-09', 0, 0, 0)`, /purchase_invoice_purchase_receipt_id_purchase_receipt_id_fk/);
 
     await run(sql`insert into purchase_receipt (receipt_no, partner_id, item_id, warehouse_id, qty, received_on) values ('RC-2', 2, 2, 1, 1, '2026-12-09')`);
@@ -201,6 +209,7 @@ describe("purchase_invoice", () => {
     const rows = await testDb().execute(sql`select vat_amount::text as vat, total_amount::text as total from purchase_invoice order by id`);
     expect(rows.rows).toEqual([
       { vat: "200000.00", total: "2200000.00" },
+      { vat: "-200000.00", total: "-2200000.00" },
       { vat: "0.00", total: "100.00" },
     ]);
   });

@@ -1,5 +1,5 @@
-import { eq, inArray } from "drizzle-orm";
-import { lot, partner, purchaseReceipt, warehouse } from "@/db/schema";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { lot, partner, purchaseOrderLine, purchaseReceipt, stockLedger, warehouse } from "@/db/schema";
 import { writeAudit } from "@/lib/audit";
 import { isDateString } from "@/lib/clock";
 import type { DbOrTx, Tx } from "@/lib/db";
@@ -7,8 +7,8 @@ import { dec, formatQty, parseDecimal, toAmount, toQty } from "@/lib/decimal";
 import { nextDocNo } from "@/lib/docno";
 import { UserError } from "@/lib/errors";
 import { setSetting } from "@/lib/settings";
-import { checkReceiptAgainstOrders, lockPurchaseOrdersForLines, recomputePurchaseOrderClosure, type ReceiptOrderLink } from "@/modules/finance/purchase-service";
-import { createPurchaseInvoiceForReceipt } from "@/modules/finance/service";
+import { checkReceiptAgainstOrders, lockPurchaseOrdersForLines, recomputePurchaseOrderClosure, reopenAutoClosedPurchaseOrder, type ReceiptOrderLink } from "@/modules/finance/purchase-service";
+import { createPurchaseInvoiceForReceipt, reversePurchaseInvoiceForReceipt } from "@/modules/finance/service";
 import { verifyApproverPin, type VerifyApproverResult } from "@/modules/org/approver-pin";
 import { withPadRequest } from "./pad-request";
 import { EXPIRY_WARNING_DAYS_KEY, getInventorySettings, LONG_TERM_DAYS_KEY } from "./queries";
@@ -190,6 +190,7 @@ export async function setPurchaseReceiptPrice(tx: Tx, args: { actor: Actor; rece
   if (!peek) throw new UserError("구매 입고를 찾을 수 없습니다.");
   await lockItems(tx, [peek.itemId]);
   const [receipt] = await tx.select().from(purchaseReceipt).where(eq(purchaseReceipt.id, args.receiptId)).for("update").limit(1);
+  if (receipt.cancelledAt !== null) throw new UserError("취소된 입고입니다. 화면을 새로 고쳐 주세요.");
   if (receipt.unitPrice !== null) throw new UserError("이미 단가가 들어 있는 입고입니다. 화면을 새로 고쳐 주세요.");
   await tx.update(purchaseReceipt).set({ unitPrice, updatedAt: args.now }).where(eq(purchaseReceipt.id, receipt.id));
   let lotCostSet = false;
@@ -204,6 +205,89 @@ export async function setPurchaseReceiptPrice(tx: Tx, args: { actor: Actor; rece
   const invoice = await createPurchaseInvoiceForReceipt(tx, { actor: args.actor, receiptId: receipt.id, now: args.now });
   if (!invoice) throw new Error(`구매 입고 ${receipt.id} 의 매입을 만들지 못했습니다.`);
   return { receiptNo: receipt.receiptNo, totalAmount: invoice.totalAmount, lotCostSet };
+}
+
+// ───────────────────────── 입고 취소·단가 정정(2026-12-04) ─────────────────────────
+
+function requireCancelReason(reason: string): string {
+  const text = reason.trim();
+  if (text === "") throw new UserError("사유를 적어 주세요.");
+  return text;
+}
+
+/**
+ * 구매 입고 취소(수량·품목·공급처를 잘못 넣은 입고. 사유 필수). **그 LOT 에 이 입고 말고 다른 원장 이동이 하나도 없을 때만** 한다
+ * (출고·투입·이동·조정된 LOT 은 재고 조정으로 바로잡는다). 한 트랜잭션에서:
+ *  재고 adjust −(사유 "입고 취소 <입고번호>: <사유>") → 살아 있는 매입은 되돌림 행(오늘 날짜) → 입고 행에 취소 표시 → 자동 종결된 발주는 다시 연다.
+ * 잠금 순서는 입고와 같다: 구매발주 → 품목 → 입고 행. 미확정 출고에 할당된 LOT 이면 postMovement 가 거부한다.
+ */
+export async function cancelPurchaseReceipt(
+  tx: Tx,
+  args: { actor: Actor; receiptId: number; reason: string; today: string; now: Date },
+): Promise<{ receiptNo: string; reversedTotal: string | null; reopenedOrder: boolean }> {
+  const { actor, today, now } = args;
+  const reason = requireCancelReason(args.reason);
+  const [peek] = await tx.select({ itemId: purchaseReceipt.itemId, purchaseOrderLineId: purchaseReceipt.purchaseOrderLineId }).from(purchaseReceipt).where(eq(purchaseReceipt.id, args.receiptId)).limit(1);
+  if (!peek) throw new UserError("구매 입고를 찾을 수 없습니다.");
+  await lockPurchaseOrdersForLines(tx, peek.purchaseOrderLineId === null ? [] : [peek.purchaseOrderLineId]);
+  await lockItems(tx, [peek.itemId]);
+  const [receipt] = await tx.select().from(purchaseReceipt).where(eq(purchaseReceipt.id, args.receiptId)).for("update").limit(1);
+  if (receipt.cancelledAt !== null) throw new UserError("이미 취소된 입고입니다.");
+  if (receipt.lotId === null) throw new Error(`구매 입고 ${receipt.id} 에 LOT 이 없습니다.`);
+  const [{ n: otherMoves }] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(stockLedger)
+    .where(and(eq(stockLedger.lotId, receipt.lotId), sql`not (${stockLedger.moveType} = 'purchase_receipt' and ${stockLedger.refId} = ${receipt.id})`));
+  if (otherMoves > 0) {
+    throw new UserError(`이 입고의 LOT 은 이미 출고·투입·이동·조정됐습니다(원장 ${otherMoves}줄). 입고를 취소할 수 없으니 수량은 재고 조정으로, 단가는 "단가 정정"으로 바로잡아 주세요.`);
+  }
+  try {
+    await postMovement(tx, { actor, movedAt: now, lines: [{ itemId: receipt.itemId, lotId: receipt.lotId, warehouseId: receipt.warehouseId, qty: toQty(dec(receipt.qty).times(-1)), moveType: "adjust", reason: `입고 취소 ${receipt.receiptNo}: ${reason}` }] });
+  } catch (error) {
+    if (error instanceof UserError) throw new UserError(`입고를 되돌릴 수 없습니다. ${error.message}`);
+    throw error;
+  }
+  const reversed = await reversePurchaseInvoiceForReceipt(tx, { actor, receiptId: receipt.id, invoicedOn: today, reason: `입고 취소: ${reason}`, now });
+  await tx.update(purchaseReceipt).set({ cancelledAt: now, cancelledBy: actor.id, cancelReason: reason, updatedAt: now }).where(eq(purchaseReceipt.id, receipt.id));
+  await writeAudit(tx, { actor, action: "status", entityTable: "purchase_receipt", entityId: receipt.id, before: { cancelledAt: null }, after: { cancelledAt: now, lotId: receipt.lotId, qty: receipt.qty, reversedInvoiceId: reversed?.reversedId ?? null }, reason });
+  let reopenedOrder = false;
+  if (receipt.purchaseOrderLineId !== null) {
+    const [line] = await tx.select({ orderId: purchaseOrderLine.purchaseOrderId }).from(purchaseOrderLine).where(eq(purchaseOrderLine.id, receipt.purchaseOrderLineId)).limit(1);
+    if (line) reopenedOrder = await reopenAutoClosedPurchaseOrder(tx, { orderId: line.orderId, actor, reason: `입고 취소 ${receipt.receiptNo} — 입고 누계가 발주 수량 아래로 내려감`, now });
+  }
+  return { receiptNo: receipt.receiptNo, reversedTotal: reversed?.totalAmount ?? null, reopenedOrder };
+}
+
+/**
+ * 입고 단가 정정(단가만 틀린 입고. 재고는 건드리지 않는다 — 자재를 이미 썼어도 된다). 사유 필수.
+ * 한 트랜잭션에서: 살아 있는 매입을 되돌림 행으로(오늘) → 입고 행·LOT 의 단가를 새 값으로 → 새 단가로 새 매입(오늘).
+ * 이미 굳은 원가(그 LOT 을 투입해 완료된 생산지시, 그 LOT 을 출고한 매출의 원가)는 다시 계산하지 않는다(앞으로의 원가에만 반영).
+ * 단가가 아직 없는 입고는 "단가 미입력 입고"에서 넣는다(`setPurchaseReceiptPrice`).
+ */
+export async function correctPurchaseReceiptPrice(
+  tx: Tx,
+  args: { actor: Actor; receiptId: number; unitPrice: string; reason: string; today: string; now: Date },
+): Promise<{ receiptNo: string; totalAmount: string }> {
+  const { actor, today, now } = args;
+  const reason = requireCancelReason(args.reason);
+  const parsed = parseDecimal(args.unitPrice);
+  if (parsed === null || parsed.lt(0)) throw new UserError("단가는 0 이상의 숫자로 입력해 주세요.");
+  if (!parsed.round(2, 0).eq(parsed)) throw new UserError("단가는 소수 둘째 자리까지 입력할 수 있습니다.");
+  const unitPrice = toAmount(parsed);
+  const [peek] = await tx.select({ itemId: purchaseReceipt.itemId }).from(purchaseReceipt).where(eq(purchaseReceipt.id, args.receiptId)).limit(1);
+  if (!peek) throw new UserError("구매 입고를 찾을 수 없습니다.");
+  await lockItems(tx, [peek.itemId]);
+  const [receipt] = await tx.select().from(purchaseReceipt).where(eq(purchaseReceipt.id, args.receiptId)).for("update").limit(1);
+  if (receipt.cancelledAt !== null) throw new UserError("취소된 입고입니다.");
+  if (receipt.unitPrice === null) throw new UserError("단가가 아직 없는 입고입니다. 재무의 \"단가 미입력 입고\"에서 단가를 넣어 주세요.");
+  if (dec(receipt.unitPrice).eq(unitPrice)) throw new UserError("지금 단가와 같습니다.");
+  const reversed = await reversePurchaseInvoiceForReceipt(tx, { actor, receiptId: receipt.id, invoicedOn: today, reason: `단가 정정: ${reason}`, now });
+  await tx.update(purchaseReceipt).set({ unitPrice, updatedAt: now }).where(eq(purchaseReceipt.id, receipt.id));
+  if (receipt.lotId !== null) await tx.update(lot).set({ unitCost: unitPrice, updatedAt: now }).where(eq(lot.id, receipt.lotId));
+  await writeAudit(tx, { actor, action: "update", entityTable: "purchase_receipt", entityId: receipt.id, before: { unitPrice: receipt.unitPrice }, after: { unitPrice, lotId: receipt.lotId, reversedInvoiceId: reversed?.reversedId ?? null }, reason });
+  const invoice = await createPurchaseInvoiceForReceipt(tx, { actor, receiptId: receipt.id, now, invoicedOn: today });
+  if (!invoice || invoice.replayed) throw new Error(`구매 입고 ${receipt.id} 의 새 매입을 만들지 못했습니다.`);
+  return { receiptNo: receipt.receiptNo, totalAmount: invoice.totalAmount };
 }
 
 // ───────────────────────── 실사 조정 ─────────────────────────

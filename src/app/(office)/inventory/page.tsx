@@ -180,7 +180,7 @@ export default async function InventoryPage({ searchParams }: PageProps<"/invent
         <ReceiptForm openPurchaseLines={openPurchaseLines} suppliers={suppliers} lastSupplierId={lastSupplierId} items={items} warehouses={warehouses} showCost={showCost} today={todayStr} requestId={newPadRequestId()} />
         <section className="flex min-w-0 flex-col gap-2">
           <h2 className="text-base font-semibold text-ink">최근 구매 입고</h2>
-          <ReceiptList rows={receipts} showCost={showCost} />
+          <ReceiptList rows={receipts} showCost={showCost} canCancel={can(user, "inventory.adjust")} />
         </section>
       </div>
     );

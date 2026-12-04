@@ -1,4 +1,5 @@
-import { and, asc, eq } from "drizzle-orm";
+import { readFileSync } from "node:fs";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { auditLog, item, lot, partner, payment, purchaseInvoice, purchaseOrder, purchaseOrderLine, purchaseReceipt, qcCheck, salesInvoice, salesOrderLine, salesReturnLine, shipmentLine, shipmentPick, warehouse } from "@/db/schema";
 import { setTestClock } from "@/lib/clock";
@@ -7,9 +8,9 @@ import { UserError } from "@/lib/errors";
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, updatePurchaseOrder } from "@/modules/finance/purchase-service";
 import { getFinanceSummary, getPartnerBalances, getPartnerLedger, listOpenPurchaseLines, listPayments, listPurchaseInvoices, listPurchaseOrders, listSalesInvoices, listUnpricedReceipts, summarizePayments, summarizePurchaseInvoices, summarizeSalesInvoices } from "@/modules/finance/queries";
 import { createPayment, deletePayment } from "@/modules/finance/service";
-import { receivePurchase, setPurchaseReceiptPrice, type PurchaseLine } from "@/modules/inventory/operations";
+import { cancelPurchaseReceipt, correctPurchaseReceiptPrice, receivePurchase, setPurchaseReceiptPrice, type PurchaseLine } from "@/modules/inventory/operations";
 import { getAvailableQty } from "@/modules/inventory/queries";
-import { receiveStock } from "@/modules/inventory/service";
+import { adjustStock, receiveStock } from "@/modules/inventory/service";
 import { createOrder } from "@/modules/orders/service";
 import type { OrderLineInput } from "@/modules/orders/validators";
 import { getWorkOrder } from "@/modules/production/plan-queries";
@@ -362,6 +363,80 @@ describe("재무(M10)", () => {
     await expect(receive([{ itemId: items["PK-001"], warehouseId: warehouses["WH-A"], qty: "2", unitPrice: "60000000000000" }], { actor: admin, canSetPrice: true })).rejects.toThrow("금액이 너무 큽니다");
     expect(await testDb().select().from(purchaseReceipt)).toHaveLength(before);
     expect(await testDb().select().from(purchaseInvoice)).toEqual([]);
+  });
+
+  it("입고 취소(2026-12-04): 재고 adjust −, 매입은 오늘 날짜 되돌림 행, 자동 종결된 발주는 다시 열린다. LOT 을 쓴 입고·이미 취소된 입고는 거부", async () => {
+    const order = await po([{ itemId: items["RM-001"], qty: "100", unitPrice: "4000" }]);
+    const [line] = await poLines(order.id);
+    const received = await receive([{ itemId: items["RM-001"], warehouseId: warehouses["WH-C"], qty: "100", purchaseOrderLineId: line.id }]);
+    const receiptId = received.lines[0].receiptId;
+    expect((await testDb().select().from(purchaseOrder).where(eq(purchaseOrder.id, order.id)))[0].status).toBe("closed");
+    expect(await available("RM-001")).toBe("600.000");
+    const cancel = (id: number, reason = "[테스트] 수량 오입력") => tx((t) => cancelPurchaseReceipt(t, { actor: logistics, receiptId: id, reason, today: D9, now: NOW9 }));
+
+    await expect(cancel(receiptId, " ")).rejects.toThrow("사유를 적어 주세요.");
+    expect(await cancel(receiptId)).toEqual({ receiptNo: received.receiptNo, reversedTotal: "-440000.00", reopenedOrder: true });
+    expect(await available("RM-001")).toBe("500.000");
+    const rows = await testDb().select().from(purchaseInvoice).orderBy(asc(purchaseInvoice.id));
+    expect(rows.map((r) => [r.kind, r.invoicedOn, r.totalAmount, r.reversesId])).toEqual([["purchase", TODAY, "440000.00", null], ["reversal", D9, "-440000.00", rows[0].id]]);
+    expect((await getPartnerBalances(D9, AMOUNT))!.payable).toBe("0.00");
+    // 지난 날짜(입고일)의 미지급금은 그대로다(되돌림은 취소한 날에 잡힌다)
+    expect((await getPartnerBalances(TODAY, AMOUNT))!.payable).toBe("440000.00");
+    expect((await testDb().select().from(purchaseOrder).where(eq(purchaseOrder.id, order.id)))[0]).toMatchObject({ status: "open", closedAt: null });
+    expect((await poView(order.id)).lines[0]).toMatchObject({ receivedQty: "0.000" });
+    const [row] = await testDb().select().from(purchaseReceipt).where(eq(purchaseReceipt.id, receiptId));
+    expect(row).toMatchObject({ cancelReason: "[테스트] 수량 오입력", cancelledBy: logistics.id });
+    await expect(cancel(receiptId)).rejects.toThrow("이미 취소된 입고입니다.");
+    expect((await listPurchaseInvoices({}, AMOUNT)).map((r) => [r.kind, r.live])).toEqual([["reversal", false], ["purchase", false]]);
+
+    // 단가 없는 입고를 취소하면 되돌릴 매입이 없고, 단가 미입력 목록에서 빠진다
+    const unpriced = await receive([{ itemId: items["PK-001"], warehouseId: warehouses["WH-A"], qty: "5" }]);
+    expect(await cancel(unpriced.lines[0].receiptId)).toMatchObject({ reversedTotal: null, reopenedOrder: false });
+    expect(await listUnpricedReceipts()).toEqual([]);
+
+    // LOT 을 조정·출고·투입한 입고는 취소할 수 없다
+    const used = await receive([{ itemId: items["SM-001"], warehouseId: warehouses["WH-A"], qty: "10", unitPrice: "1000" }], { actor: admin, canSetPrice: true });
+    await tx((t) => adjustStock(t, { actor: admin, lotId: used.lines[0].lotId, warehouseId: warehouses["WH-A"], mode: "delta", qty: "-1", reason: "[테스트] 파손", now: NOW }));
+    await expect(cancel(used.lines[0].receiptId)).rejects.toThrow(/이미 출고·투입·이동·조정됐습니다/);
+  });
+
+  it("입고 단가 정정(2026-12-04): 원 매입을 되돌리고 새 단가로 오늘 날짜 매입을 만든다. 입고·LOT 단가가 바뀌고 재고는 그대로", async () => {
+    const received = await receive([{ itemId: items["RM-001"], warehouseId: warehouses["WH-C"], qty: "100", unitPrice: "4000" }], { actor: admin, canSetPrice: true });
+    const { receiptId, lotId } = received.lines[0];
+    const correct = (unitPrice: string, id = receiptId) => tx((t) => correctPurchaseReceiptPrice(t, { actor: admin, receiptId: id, unitPrice, reason: "[테스트] 단가 오입력", today: D9, now: NOW9 }));
+    await expect(correct("4000")).rejects.toThrow("지금 단가와 같습니다.");
+    expect(await correct("3500")).toEqual({ receiptNo: received.receiptNo, totalAmount: "385000.00" });
+    expect(await available("RM-001")).toBe("600.000");
+    expect((await testDb().select().from(purchaseReceipt).where(eq(purchaseReceipt.id, receiptId)))[0].unitPrice).toBe("3500.00");
+    expect((await testDb().select().from(lot).where(eq(lot.id, lotId)))[0].unitCost).toBe("3500.00");
+    const rows = await testDb().select().from(purchaseInvoice).orderBy(asc(purchaseInvoice.id));
+    expect(rows.map((r) => [r.kind, r.invoicedOn, r.unitPrice, r.totalAmount])).toEqual([
+      ["purchase", TODAY, "4000.00", "440000.00"],
+      ["reversal", D9, "4000.00", "-440000.00"],
+      ["purchase", D9, "3500.00", "385000.00"],
+    ]);
+    expect((await getPartnerBalances(D9, AMOUNT))!.payable).toBe("385000.00");
+    expect((await summarizePurchaseInvoices({}, AMOUNT)).total).toBe("385000.00");
+    const list = await listPurchaseInvoices({}, AMOUNT);
+    expect(list.map((r) => [r.kind, r.unitPrice, r.live])).toEqual([["purchase", "3500.00", true], ["reversal", "4000.00", false], ["purchase", "4000.00", false]]);
+    const ledger = (await getPartnerLedger(partners["V001"], D9, AMOUNT))!;
+    expect(ledger.entries.filter((e) => e.kind === "purchase").map((e) => e.payableDelta)).toEqual(["440000.00", "-440000.00", "385000.00"]);
+    // 정정한 뒤 입고를 취소하면 살아 있는 매입(새 단가)을 되돌린다
+    expect(await tx((t) => cancelPurchaseReceipt(t, { actor: admin, receiptId, reason: "[테스트] 반품", today: D9, now: NOW9 }))).toMatchObject({ reversedTotal: "-385000.00" });
+    expect((await getPartnerBalances(D9, AMOUNT))!.payable).toBe("0.00");
+    await expect(correct("3000")).rejects.toThrow("취소된 입고입니다.");
+    const unpriced = await receive([{ itemId: items["PK-001"], warehouseId: warehouses["WH-A"], qty: "5" }]);
+    await expect(correct("100", unpriced.lines[0].receiptId)).rejects.toThrow(/단가 미입력 입고/);
+  });
+
+  it("0016: 매입의 단가 칸은 마이그레이션이 입고의 단가로 채운다", async () => {
+    const received = await receive([{ itemId: items["RM-001"], warehouseId: warehouses["WH-C"], qty: "10", unitPrice: "4000" }], { actor: admin, canSetPrice: true });
+    await testDb().update(purchaseInvoice).set({ unitPrice: null });
+    const backfill = readFileSync("drizzle/0016_purchase_receipt_cancel.sql", "utf8").split("--> statement-breakpoint").find((st) => /^\s*UPDATE /m.test(st));
+    expect(backfill).toBeDefined();
+    await testDb().execute(sql.raw(backfill!));
+    const [inv] = await testDb().select().from(purchaseInvoice).where(eq(purchaseInvoice.purchaseReceiptId, received.lines[0].receiptId));
+    expect(inv.unitPrice).toBe("4000.00");
   });
 
   it("구매발주: 단가는 금액 권한자만, 수정은 입고 누계 아래로 줄이지 못하고, 초과 입고·다른 공급처·종결된 발주의 입고는 거부한다", async () => {

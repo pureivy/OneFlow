@@ -9,10 +9,10 @@ import { now, today } from "@/lib/clock";
 import { withTx } from "@/lib/db";
 import { formatAmount } from "@/lib/decimal";
 import { UserError } from "@/lib/errors";
-import { setPurchaseReceiptPrice } from "@/modules/inventory/operations";
+import { correctPurchaseReceiptPrice, setPurchaseReceiptPrice } from "@/modules/inventory/operations";
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, updatePurchaseOrder } from "./purchase-service";
 import { createPayment, deletePayment } from "./service";
-import { deletePaymentSchema, paymentSchema, purchaseOrderLinesSchema, purchaseOrderReasonSchema, purchaseOrderSchema, receiptPriceSchema } from "./validators";
+import { correctReceiptPriceSchema, deletePaymentSchema, paymentSchema, purchaseOrderLinesSchema, purchaseOrderReasonSchema, purchaseOrderSchema, receiptPriceSchema } from "./validators";
 
 /**
  * 재무(M10)의 Server Action. 순서: 권한 → zod 검증 → service(한 트랜잭션) → revalidatePath.
@@ -119,5 +119,19 @@ export async function setReceiptPriceAction(_prev: ActionResult | null, formData
     revalidateFinance();
     revalidatePath("/inventory");
     return { ok: true, message: `${result.receiptNo}: 매입 ${formatAmount(result.totalAmount)}원(부가세 포함)을 만들었습니다.` };
+  });
+}
+
+/** 입고 단가 정정(2026-12-04): 매입 되돌림(오늘) + 입고·LOT 단가 변경 + 새 매입(오늘). 재고는 그대로, 이미 굳은 원가는 다시 계산하지 않는다. */
+export async function correctReceiptPriceAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("finance.edit");
+    if (!can(user, "view_amount")) throw new ForbiddenError();
+    const { receiptId, unitPrice, reason } = correctReceiptPriceSchema.parse(formToObject(formData));
+    const [at, todayStr] = [await now(), await today()];
+    const result = await withTx((tx) => correctPurchaseReceiptPrice(tx, { actor: user, receiptId, unitPrice, reason, today: todayStr, now: at }));
+    revalidateFinance();
+    revalidatePath("/inventory");
+    return { ok: true, message: `${result.receiptNo}: 원 매입을 되돌리고 새 매입 ${formatAmount(result.totalAmount)}원(부가세 포함)을 만들었습니다.` };
   });
 }

@@ -123,7 +123,7 @@ export default async function FinancePage({ searchParams }: PageProps<"/finance"
       <>
         <ListFilter basePath="/finance" hidden={{ tab: "purchases" }} period={{ from, to }} partner={{ value: partnerId, options: suppliers, label: "매입처" }} />
         <SummaryLine summary={listSummary} />
-        <PurchaseInvoiceTable rows={rows} />
+        <PurchaseInvoiceTable rows={rows} canCorrect={canFinanceEdit} />
         <Pager total={listSummary.count} page={page} basePath="/finance" params={pageParams("purchases")} />
       </>
     );

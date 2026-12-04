@@ -4,6 +4,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { formatAmount, formatQty } from "@/lib/decimal";
 import { LEDGER_KIND_LABELS, SALES_INVOICE_KIND_LABELS } from "../labels";
+import { ReasonActionButton } from "@/modules/master/components/reason-action-button";
+import { correctReceiptPriceAction } from "../actions";
 import type { FinanceSummary, PartnerBalances, PartnerLedger, PurchaseInvoiceRow, SalesInvoiceRow } from "../queries";
 
 const won = (value: string | null) => (value === null ? "" : formatAmount(value));
@@ -66,21 +68,29 @@ export function SalesInvoiceTable({ rows }: { rows: SalesInvoiceRow[] }) {
 }
 
 /** 매입 목록. 단가가 있는 구매 입고마다 1건이 자동으로 생긴다. */
-export function PurchaseInvoiceTable({ rows }: { rows: PurchaseInvoiceRow[] }) {
+/** canCorrect(finance.edit): 살아 있는 매입 줄에 "단가 정정" 버튼(2026-12-04). 되돌림 행은 "되돌림" 표시. */
+export function PurchaseInvoiceTable({ rows, canCorrect = false }: { rows: PurchaseInvoiceRow[]; canCorrect?: boolean }) {
   if (rows.length === 0) return <EmptyState title="매입이 없습니다" description="단가가 있는 구매 입고가 등록되면 매입이 자동으로 만들어집니다. 단가 없이 들어온 입고는 '단가 미입력 입고'에서 단가를 넣습니다." />;
   return (
     <Table data-testid="purchase-invoice-table">
       <THead>
         <tr>
           <TH>매입일</TH><TH>입고번호</TH><TH>공급처</TH><TH>품목</TH><TH numeric>수량</TH><TH>구매발주</TH>
-          <TH numeric>단가</TH><TH numeric>공급가</TH><TH numeric>부가세</TH><TH numeric>합계</TH>
+          <TH numeric>단가</TH><TH numeric>공급가</TH><TH numeric>부가세</TH><TH numeric>합계</TH>{canCorrect ? <TH /> : null}
         </tr>
       </THead>
       <TBody>
         {rows.map((r) => (
           <TR key={r.id} data-testid="purchase-invoice-row">
             <TD className="tabular-nums">{r.invoicedOn}</TD>
-            <TD className="tabular-nums">{r.receiptNo}</TD>
+            <TD className="tabular-nums">
+              {r.receiptNo}
+              {r.kind === "reversal" ? (
+                <span className="ml-1">
+                  <Badge tone="neutral">되돌림</Badge>
+                </span>
+              ) : null}
+            </TD>
             <TD>{r.partnerName}</TD>
             <TD>{r.itemName}</TD>
             <TD numeric>{formatQty(r.qty)} {r.unit}</TD>
@@ -89,6 +99,23 @@ export function PurchaseInvoiceTable({ rows }: { rows: PurchaseInvoiceRow[] }) {
             <TD numeric>{won(r.supplyAmount)}</TD>
             <TD numeric>{won(r.vatAmount)}</TD>
             <TD numeric data-testid="purchase-invoice-total">{won(r.totalAmount)}</TD>
+            {canCorrect ? (
+              <TD>
+                {r.live ? (
+                  <ReasonActionButton
+                    action={correctReceiptPriceAction}
+                    hidden={{ receiptId: r.receiptId }}
+                    label="단가 정정"
+                    title="입고 단가 정정"
+                    description={`${r.receiptNo} · ${r.itemName} ${formatQty(r.qty)} ${r.unit}. 이 매입을 되돌리고 새 단가로 오늘 날짜의 매입을 만듭니다. 재고는 그대로이고, 이미 확정된 생산·매출 원가는 다시 계산하지 않습니다.`}
+                    submitLabel="단가 정정"
+                    pendingText="정정 중…"
+                    amountField={{ name: "unitPrice", label: "새 단가(원)", defaultValue: r.unitPrice ?? "" }}
+                    testId="purchase-correct-open"
+                  />
+                ) : null}
+              </TD>
+            ) : null}
           </TR>
         ))}
       </TBody>

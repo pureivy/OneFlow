@@ -321,6 +321,8 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
     }),
   },
   "src/modules/inventory/actions.ts#stocktakeAction": { expect: STOCK_LEADERS },
+  // 구매 입고 취소(2026-12-04) = inventory.adjust
+  "src/modules/inventory/actions.ts#cancelPurchaseReceiptAction": { expect: STOCK_LEADERS },
   "src/modules/inventory/actions.ts#saveInventorySettingsAction": { expect: STOCK_LEADERS },
   // M8 재고 운영(패드): requireFloorWorker — 단말 계정 + PIN 으로 확인된 작업자만. 폐기의 승인자 PIN 은 service 통합 테스트가 본다.
   "src/modules/inventory/floor-actions.ts#floorReceiveAction": {
@@ -461,6 +463,8 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   "src/modules/finance/actions.ts#createPaymentAction": { expect: FINANCE_EDIT },
   "src/modules/finance/actions.ts#deletePaymentAction": { expect: FINANCE_EDIT },
   "src/modules/finance/actions.ts#setReceiptPriceAction": { expect: FINANCE_EDIT },
+  // 입고 단가 정정(2026-12-04) = finance.edit + view_amount
+  "src/modules/finance/actions.ts#correctReceiptPriceAction": { expect: FINANCE_EDIT },
   // M11 월 손익의 기타비용 입력·삭제 = finance.edit
   "src/modules/reports/actions.ts#savePeriodCostAction": { expect: FINANCE_EDIT },
   "src/modules/reports/actions.ts#deletePeriodCostAction": { expect: FINANCE_EDIT },

@@ -1,5 +1,5 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
-import { item, partner, purchaseOrder, purchaseOrderLine, purchaseReceipt } from "@/db/schema";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { auditLog, item, partner, purchaseOrder, purchaseOrderLine, purchaseReceipt } from "@/db/schema";
 import { writeAudit } from "@/lib/audit";
 import { isDateString } from "@/lib/dates";
 import type { DbOrTx, Tx } from "@/lib/db";
@@ -64,7 +64,8 @@ export async function receivedByLine(db: DbOrTx, lineIds: readonly number[]): Pr
   const rows = await db
     .select({ lineId: purchaseReceipt.purchaseOrderLineId, qty: sql<string>`sum(${purchaseReceipt.qty})::text` })
     .from(purchaseReceipt)
-    .where(inArray(purchaseReceipt.purchaseOrderLineId, [...lineIds]))
+    // 취소된 입고(2026-12-04)는 누계에 넣지 않는다
+    .where(and(inArray(purchaseReceipt.purchaseOrderLineId, [...lineIds]), isNull(purchaseReceipt.cancelledAt)))
     .groupBy(purchaseReceipt.purchaseOrderLineId);
   return new Map(rows.map((r) => [r.lineId!, toQty(r.qty)]));
 }
@@ -214,6 +215,28 @@ export async function recomputePurchaseOrderClosure(tx: Tx, args: { orderId: num
   await tx.update(purchaseOrder).set({ status: "closed", closedAt: args.now, updatedAt: nextRowVersion(head.updatedAt, args.now) }).where(eq(purchaseOrder.id, head.id));
   await writeAudit(tx, { actor: args.actor, action: "status", entityTable: "purchase_order", entityId: head.id, before: { status: "open" }, after: { status: "closed", manual: false }, reason: "전량 입고" });
   return "closed";
+}
+
+/**
+ * 입고 취소(2026-12-04) 뒤: 전량 입고로 **자동 종결**된 발주의 입고 누계가 발주 수량 아래로 내려가면 다시 진행 중으로 연다(맞는 수량으로 다시 입고할 수 있게).
+ * 사람이 종결한 발주(감사 기록 after.manual = true)와 취소된 발주는 그대로 둔다. 발주 행 잠금 뒤에 부른다.
+ */
+export async function reopenAutoClosedPurchaseOrder(tx: Tx, args: { orderId: number; actor: Actor; reason: string; now: Date }): Promise<boolean> {
+  const [head] = await tx.select().from(purchaseOrder).where(eq(purchaseOrder.id, args.orderId)).limit(1);
+  if (!head || head.status !== "closed") return false;
+  const [last] = await tx
+    .select({ after: auditLog.after })
+    .from(auditLog)
+    .where(and(eq(auditLog.entityTable, "purchase_order"), eq(auditLog.entityId, String(head.id)), eq(auditLog.action, "status")))
+    .orderBy(desc(auditLog.id))
+    .limit(1);
+  if ((last?.after as { manual?: unknown } | null)?.manual !== false) return false;
+  const lines = (await tx.select({ id: purchaseOrderLine.id, qty: purchaseOrderLine.qty, isCancelled: purchaseOrderLine.isCancelled }).from(purchaseOrderLine).where(eq(purchaseOrderLine.purchaseOrderId, head.id))).filter((l) => !l.isCancelled);
+  const received = await receivedByLine(tx, lines.map((l) => l.id));
+  if (!lines.some((l) => dec(received.get(l.id) ?? "0").lt(l.qty))) return false;
+  await tx.update(purchaseOrder).set({ status: "open", closedAt: null, updatedAt: nextRowVersion(head.updatedAt, args.now) }).where(eq(purchaseOrder.id, head.id));
+  await writeAudit(tx, { actor: args.actor, action: "status", entityTable: "purchase_order", entityId: head.id, before: { status: "closed" }, after: { status: "open", manual: false }, reason: args.reason });
+  return true;
 }
 
 // ───────────────────────── 구매 입고와의 연결(receivePurchase 가 부른다) ─────────────────────────

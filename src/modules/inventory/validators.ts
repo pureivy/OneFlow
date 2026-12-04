@@ -322,3 +322,9 @@ export const inventorySettingsSchema = z.object({
   expiryWarningDays: daysField("소비기한 임박 기준"),
   longTermDays: daysField("장기재고 기준"),
 });
+
+/** 구매 입고 취소(2026-12-04): 그 LOT 에 다른 이동이 없을 때만 — service 가 검사. 사유 필수 */
+export const cancelReceiptSchema = z.object({
+  receiptId: requiredId("구매 입고를 찾을 수 없습니다."),
+  reason: requiredText(200, "사유를 입력해 주세요."),
+});

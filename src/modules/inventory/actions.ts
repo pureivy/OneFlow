@@ -21,10 +21,11 @@ import {
   setWarehouseActive,
   transferStock,
 } from "./service";
-import { applyStocktake, receivePurchase, saveInventorySettings } from "./operations";
+import { applyStocktake, cancelPurchaseReceipt, receivePurchase, saveInventorySettings } from "./operations";
 import { newPadRequestId, withPadRequest } from "./pad-request";
 import { isExpiredOn } from "./scan";
 import {
+  cancelReceiptSchema,
   inventorySettingsSchema,
   purchaseReceiptSchema,
   receiptLinesSchema,
@@ -247,5 +248,19 @@ export async function saveInventorySettingsAction(_prev: ActionResult | null, fo
     revalidatePath("/inventory");
     revalidatePath("/dashboard");
     return { ok: true, message: "재고 기준 일수를 저장했습니다." };
+  });
+}
+
+/** 구매 입고 취소(inventory.adjust = 물류·생산·관리 부서장, 2026-12-04). 재고 adjust −, 매입 되돌림, 자동 종결된 구매발주는 다시 연다. */
+export async function cancelPurchaseReceiptAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("inventory.adjust");
+    const { receiptId, reason } = cancelReceiptSchema.parse(formToObject(formData));
+    const [at, todayStr] = [await now(), await today()];
+    const result = await withTx((tx) => cancelPurchaseReceipt(tx, { actor: user, receiptId, reason, today: todayStr, now: at }));
+    revalidatePath("/inventory");
+    revalidatePath("/finance");
+    revalidatePath("/dashboard");
+    return { ok: true, message: `${result.receiptNo} 입고를 취소했습니다. 재고를 뺐습니다${result.reversedTotal ? "(매입도 되돌렸습니다)" : ""}. 맞는 내용으로 다시 입고해 주세요.` };
   });
 }

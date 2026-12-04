@@ -113,6 +113,13 @@
       "when": 1796342381470,
       "tag": "0015_production_result_cancel",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796342639751,
+      "tag": "0016_purchase_receipt_cancel",
+      "breakpoints": true
     }
   ]
 }
