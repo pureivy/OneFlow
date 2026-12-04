@@ -23,6 +23,7 @@ import {
   resolveMaterialScan,
 } from "@/modules/production/result-queries";
 import {
+  cancelProductionResult,
   completeWorkOrder,
   recordQcChecks,
   registerProductionResult,
@@ -365,6 +366,64 @@ describe("생산 실적(M7)", () => {
     const instantView = (await getWorkOrder(instant, TODAY))!;
     await testDb().transaction((tx) => cancelWorkOrder(tx, { actor: planner, input: { id: instant, version: instantView.version, reason: "[테스트] 바로 취소" }, now: NOW }));
     expect((await testDb().select().from(productionWorker).where(eq(productionWorker.workOrderId, instant))).map((w) => [w.workMinutes, w.endedAt])).toEqual([[1, null], [1, null]]);
+  });
+
+  it("실적 취소(2026-12-04): 작업 중인 지시에서 재고를 되돌리고, 취소된 실적은 합계·원가에서 빠진다. 다시 입력하면 같은 LOT 에 쌓인다", async () => {
+    await setSetting(testDb(), LABOR_RATE_KEY, "15000");
+    const id = await started();
+    const wrong = await register(await resultInput(id, { a: "450" }));
+    expect(await available("RM-001")).toBe("50.000");
+    const before = await ledgerCount();
+
+    await expect(testDb().transaction((tx) => cancelProductionResult(tx, { actor: planner, resultId: wrong.resultId, reason: "  ", now: END }))).rejects.toThrow(/취소 사유/);
+    await testDb().transaction((tx) => cancelProductionResult(tx, { actor: planner, resultId: wrong.resultId, reason: "[테스트] 원재료 수량 오입력", now: END }));
+    // 원장은 지우지 않고 조정 4줄(자재 3 +, 양품 −)을 더한다
+    expect(await ledgerCount()).toBe(before + 4);
+    const adjusts = await testDb().select().from(stockLedger).where(eq(stockLedger.moveType, "adjust"));
+    expect(adjusts.every((l) => l.reason?.startsWith("생산 실적 취소 ") && l.refTable === null)).toBe(true);
+    expect(await available("RM-001")).toBe("500.000");
+    expect(await available("SM-001")).toBe("200.000");
+    expect(await available("PK-001")).toBe("1000.000");
+    const [row] = await testDb().select().from(productionResult).where(eq(productionResult.id, wrong.resultId));
+    expect(row).toMatchObject({ cancelReason: "[테스트] 원재료 수량 오입력", cancelledBy: planner.id });
+    expect(row.cancelledAt?.getTime()).toBe(END.getTime());
+    const [audit] = await testDb().select().from(auditLog).where(and(eq(auditLog.entityTable, "production_result"), eq(auditLog.entityId, String(wrong.resultId)), eq(auditLog.action, "status")));
+    expect(audit.reason).toBe("[테스트] 원재료 수량 오입력");
+    await expect(testDb().transaction((tx) => cancelProductionResult(tx, { actor: planner, resultId: wrong.resultId, reason: "[테스트] 또", now: END }))).rejects.toThrow(/이미 취소된 실적/);
+
+    const cancelledView = (await getWorkOrderExecution(id))!;
+    expect(cancelledView).toMatchObject({ goodQty: "0.000", defectQty: "0.000" });
+    expect(cancelledView.results.map((r) => r.cancelReason)).toEqual(["[테스트] 원재료 수량 오입력"]);
+    expect(cancelledView.inputLots).toEqual([]);
+    expect(cancelledView.outputLots).toEqual([expect.objectContaining({ lotNo: wrong.lotNo, qty: "0.000" })]);
+    // 실적이 모두 취소되면 "실적 없음"과 같다: 완료할 수 없다
+    await expect(testDb().transaction((tx) => completeWorkOrder(tx, { actor: pad, workOrderId: id, now: END }))).rejects.toThrow(/실적을 먼저 입력/);
+
+    // 다시 입력: 같은 날이라 같은 LOT 에 쌓이고, 완료 원가는 살아 있는 실적만 센다
+    const right = await register(await resultInput(id, { a: "400" }));
+    expect(right.lotId).toBe(wrong.lotId);
+    await testDb().transaction((tx) => completeWorkOrder(tx, { actor: pad, workOrderId: id, now: END }));
+    const [order] = await testDb().select().from(workOrder).where(eq(workOrder.id, id));
+    // 자재 400×4,000 + 100×1,000 + 200×500 = 1,800,000, 가공비 480분 × 15,000/시간 = 120,000, ÷ 양품 196
+    expect(order).toMatchObject({ materialCost: "1800000.00", laborCost: "120000.00", unitCost: "9795.92" });
+    expect(await available("FG-001")).toBe("316.000");
+    expect(await available("RM-001")).toBe("100.000");
+    const [analysis] = await getResultAnalysis({ from: TODAY, to: TODAY });
+    expect(analysis).toMatchObject({ goodQty: "196.000", defectQty: "4.000" });
+    expect(analysis.variances.find((v) => v.code === "RM-001")).toMatchObject({ actual: "400.000", variance: "0.000" });
+
+    // 완료된 지시의 실적은 취소할 수 없다(재고 조정으로)
+    await expect(testDb().transaction((tx) => cancelProductionResult(tx, { actor: planner, resultId: right.resultId, reason: "[테스트]", now: END }))).rejects.toThrow(/완료 상태의 생산지시라 실적을 취소할 수 없습니다/);
+  });
+
+  it("실적을 모두 취소한 작업 중 지시는 취소할 수 있다", async () => {
+    const id = await started("10", [pad.actingEmployeeId]);
+    const r = await register(await resultInput(id, { goodQty: "1.000", defectQty: "0.000", defectReason: null, a: "2", b: "0.5", pk: "1" }));
+    await testDb().transaction((tx) => cancelProductionResult(tx, { actor: planner, resultId: r.resultId, reason: "[테스트] 잘못 입력", now: END }));
+    const view = (await getWorkOrder(id, TODAY))!;
+    await testDb().transaction((tx) => cancelWorkOrder(tx, { actor: planner, input: { id, version: view.version, reason: "[테스트] 지시도 취소" }, now: END }));
+    const [order] = await testDb().select().from(workOrder).where(eq(workOrder.id, id));
+    expect(order.status).toBe("cancelled");
   });
 
   it("완료되지 않은 생산지시의 격리 LOT 은 재고 화면에서 출고 가능으로 바꿀 수 없다(보류·부적합은 된다). 해제는 완료 처리 한 길뿐이다", async () => {

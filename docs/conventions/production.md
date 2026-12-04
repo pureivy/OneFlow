@@ -18,7 +18,7 @@
 ## 생산 실적 (M7에서 정함. `src/modules/production/result-*.ts`·`floor-actions.ts`, `src/modules/org/terminal-*.ts`)
 - 파일: `result-labels.ts`(용어·순수 계산 — 클라이언트도 쓴다), `result-validators.ts`, `result-service.ts`(쓰기), `result-queries.ts`(패드·분석·품질·계보·현황판 조회), `floor-actions.ts`(패드 액션), `result-actions.ts`(사무의 품질 확인·설정 액션). `queries.ts`(잎 파일)에는 `getLaborRate`와 `listLotsWithOpenNonconformance`만 더했다. `plan-queries.ts`가 `result-queries.ts`의 `getProducedTotals`를 가져다 쓴다(반대 방향 import 는 없다).
 - **잠금 순서: `work_order`(FOR UPDATE) → 품목(`lockItems`, 제품 + 모든 투입 품목을 한 번에) → LOT.** `startWorkOrder`·`registerProductionResult`·`recordQcChecks`·`completeWorkOrder`·`cancelWorkOrder`가 모두 지시 행 잠금으로 시작한다. 완료가 부르는 `changeLotStatus`가 품목 → LOT 순서라 지시와 품목을 반대로 잡으면 교착한다.
-- 상태: `released` → (패드 "작업 시작") `in_progress` → (패드 "완료") `completed`. `planned`는 패드에 보이지 않고 시작할 수 없다. **작업 중인 지시의 취소는 실적이 한 건도 없을 때만 된다**(`cancelWorkOrder`. 잘못 시작한 지시를 사무 화면에서 닫는 길). 실적이 있으면 완료로만 닫는다. 실적의 수정·삭제는 없다(원장이 추가 전용이다. 잘못 넣은 수량은 재고 조정으로 바로잡는다).
+- 상태: `released` → (패드 "작업 시작") `in_progress` → (패드 "완료") `completed`. `planned`는 패드에 보이지 않고 시작할 수 없다. **작업 중인 지시의 취소는 (취소되지 않은) 실적이 한 건도 없을 때만 된다**(`cancelWorkOrder`. 잘못 시작한 지시를 사무 화면에서 닫는 길). 실적이 있으면 완료로만 닫는다. 실적의 수정은 없고, 작업 중인 지시에서는 취소 후 다시 입력한다(아래 "생산 실적 취소"). 완료된 지시의 실적은 재고 조정으로 바로잡는다.
 - **실적 1건(`registerProductionResult`)** = `production_result` 1행 + `material_consumption` 줄들 + `postMovement` **한 번**(투입 줄마다 `production_issue` −, 양품이 있으면 `production_receipt` +). 패드 액션이 `withPadRequest`로 감싼다. 같은 (LOT, 창고) 두 줄은 한 줄로 합친다. 양품 0(전량 불량·로스)이면 LOT·창고·입고 줄이 없다. 자재를 넣지 않은 실적도 받는다(움직일 재고가 없으면 `postMovement`를 부르지 않는다).
 - 투입 LOT 검사는 품목 잠금 뒤의 새 문장에서 한다: `released`이고 미만료(`isExpiredOn` — 소비기한 당일까지 허용), 이 지시가 만드는 품목이 아닐 것. **BOM(지시가 적어 둔 `bom_id`)에 없는 품목은 사유(`offBomReason`)가 있어야** 하고 사유는 `production_result.note`("BOM 외 자재 투입 사유: …")와 audit 의 `reason`에 남는다. 불량·로스가 0 보다 크면 사유 필수(패드는 버튼으로 고른다 — `DEFECT_REASONS`·`LOSS_REASONS`·`OFF_BOM_REASONS`, 문구 그대로 저장).
 - 생산 LOT: (지시, 제조일자 = 실적을 등록한 날)당 1개. 같은 날의 추가 실적은 같은 LOT 에 쌓인다. `createLot({ status: "quarantine", origin: "production", workOrderId })`. 완료 전에는 가용재고가 아니고, 생산예정에는 지시 수량이 그대로 남는다(`getScheduledProductionQty`는 M6 그대로).
@@ -34,3 +34,11 @@
 - 현황판: `dashboard/panels/production-results.tsx`("생산 계획 대비 실적" — 예정일이 오늘·이번 주인 지시의 품목별 계획·양품·달성률), 주의 필요에 `qcAttention`(미해결 부적합, `qc.verify` 권한자에게만).
 - 현장 단말 계정 관리: `org/terminal-service.ts`(`setTerminalActive`·`revokeTerminalSessions`·`resetTerminalPassword` — role = floor 인 계정만 받는다. 사무 계정용 `updateAccount`·`resetPassword`는 그대로 단말 계정을 거부한다)와 `/settings`의 "현장 단말 계정" 카드(`user.manage`). 사용 중지·비밀번호 재설정은 세션을 모두 지운다. 재설정하면 다음 로그인 때 `/change-password`를 거친다. 새 단말 계정은 같은 카드의 "새 단말 계정" 폼(`createTerminal`·`createTerminalAction`, 2026-12-04 추가)으로 만든다: 로그인 ID(영문·숫자, 대문자로 저장)와 단말 이름을 받고, 임시 비밀번호는 서버가 만들어 화면에 한 번만 보여 준다(첫 로그인 때 변경). 로그인 ID 는 다른 계정의 로그인 ID 뿐 아니라 **직원 사번과도 겹치면 거부**한다(사무 계정의 로그인 ID = 사번이라 그 직원에게 계정을 발급할 수 없게 되므로). 지우는 기능은 없고 사용 중지한다.
 - E2E(`production.floor.spec.ts`): 반제품 1(SF-001)에 이 스펙 동안만 BOM(1kg = 포장재 1개)을 SQL 로 켜고 끝나면 끈다. 자재는 패드 입고로 만든 자기 포장재 LOT 5개를 라벨 스캔으로 골라 전량 투입한다(포장재 합계 1,000 원복). 생산 LOT(라벨 번호 포함)은 그대로 남는다(`labels.desktop.spec.ts`의 생산 탭 단언은 통합 때 "기초재고 LOT 이 나오지 않는다"로 바꿨다). 필수 흐름의 클릭 수 상한은 12 다(기본 시드의 필수 점검 2건 포함. 필수 점검이 없으면 카드 → 시작 → 수량 → 등록 → 완료 → 완료 확정 = 6).
+
+## 생산 실적 취소 (2026-12-04)
+
+- `cancelProductionResult(tx, { actor, resultId, reason, now })`(`result-service.ts`), 사무 액션 `cancelProductionResultAction`(`production.plan`). `/production?wo=ID` 실행 상세의 실적 줄에 "취소" 버튼(작업 중인 지시만). 맞는 수량은 패드에서 다시 입력한다(같은 날이면 같은 생산 LOT 에 쌓인다).
+- **작업 중인 지시에서만.** 이 단계의 생산 LOT 은 격리라 출고·투입될 수 없어 잔고가 남아 있다. 완료된 지시는 다시 열지 않는다.
+- 원장은 등록 때의 줄을 두고 ref 없는 `adjust`로 되돌린다(투입 자재는 원 LOT·원 창고로 +, 양품은 생산 LOT 에서 −, 사유 "생산 실적 취소 <지시번호>: <사유>"). 생산 LOT 을 다른 창고로 옮겼으면 거부된다(문구로 안내).
+- `production_result.cancelled_at`·`cancelled_by`·`cancel_reason`(CHECK: 시각과 사유는 함께). 취소된 실적은 `getProducedTotals`(진행률·분석·현황판), 자재 차이, 실행 상세의 투입 LOT·산출 LOT 수량, 완료 때의 양품·자재 원가, `cancelWorkOrder`의 "실적 0건" 판정에서 빠진다. 실행 상세의 실적 목록에는 "취소됨"과 사유로 남는다. 작업시간(가공비)과 품질 기록은 실적이 아니라 지시에 붙어 있어 그대로다.
+- 잠금 순서는 등록과 같다(지시 → 품목). 같은 실적의 동시 취소는 지시 잠금에서 줄을 서고 둘째는 "이미 취소된 실적".

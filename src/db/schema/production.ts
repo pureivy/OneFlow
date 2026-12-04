@@ -121,8 +121,13 @@ export const productionResult = pgTable(
     /** 등록 시각(업무 시계) */
     recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** 실적 취소(2026-12-04, 작업 중인 지시에서만). 원장은 adjust 로 되돌리고 이 행은 남긴다. 취소된 실적은 합계·원가에 넣지 않는다 */
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancelledBy: integer("cancelled_by").references(() => appUser.id),
+    cancelReason: text("cancel_reason"),
   },
   (t) => [
+    check("production_result_cancel_check", sql`(${t.cancelledAt} is null) = (${t.cancelReason} is null)`),
     check(
       "production_result_qty_check",
       sql`${t.goodQty} >= 0 and ${t.defectQty} >= 0 and ${t.lossQty} >= 0 and ${t.goodQty} + ${t.defectQty} + ${t.lossQty} > 0`,

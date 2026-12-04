@@ -10,6 +10,7 @@ import { WORK_ORDER_STATUS_LABELS, WORK_ORDER_STATUS_TONES } from "../labels";
 import { minutesText, qcValueText } from "../result-labels";
 import type { MaterialVariance, QcRecordRow, ResultAnalysisRow, WorkOrderExecution } from "../result-queries";
 import { QcVerifyButton } from "./qc-verify-button";
+import { ResultCancelButton } from "./result-cancel-button";
 
 /** 생산 실적(M7)의 사무 화면 조각: 실적 분석 표, 지시의 실적·LOT 계보, 품질기록 표. 서버 컴포넌트다. */
 
@@ -90,8 +91,10 @@ export function ResultAnalysisTable({ rows, limited }: { rows: ResultAnalysisRow
 }
 
 /** 지시 한 건의 실적·투입 LOT ↔ 산출 LOT 계보. 원가는 cost 가 있을 때(view_amount)만 나온다. */
-export function ExecutionDetail({ execution, closeHref }: { execution: WorkOrderExecution; closeHref: string }) {
+export function ExecutionDetail({ execution, closeHref, canCancelResult = false }: { execution: WorkOrderExecution; closeHref: string; canCancelResult?: boolean }) {
   const e = execution;
+  // 실적 취소는 작업 중인 지시에서만(완료된 지시는 재고 조정으로 바로잡는다)
+  const showCancel = canCancelResult && e.status === "in_progress";
   return (
     <Card className="mb-6" data-testid="wo-execution">
       <CardHeader
@@ -285,17 +288,29 @@ export function ExecutionDetail({ execution, closeHref }: { execution: WorkOrder
                     <TH numeric>불량</TH>
                     <TH numeric>로스</TH>
                     <TH>사유·메모</TH>
+                    {showCancel ? <TH /> : null}
                   </TR>
                 </THead>
                 <TBody>
                   {e.results.map((r) => (
-                    <TR key={r.id}>
+                    <TR key={r.id} data-testid="wo-result-row" className={r.cancelledAt ? "text-faint line-through" : undefined}>
                       <TD className="tabular-nums">{formatDateTime(r.recordedAt)}</TD>
                       <TD>{r.recordedBy ?? "—"}</TD>
                       <TD numeric>{formatQty(r.goodQty)}</TD>
                       <TD numeric>{formatQty(r.defectQty)}</TD>
                       <TD numeric>{formatQty(r.lossQty)}</TD>
-                      <TD>{[r.defectReason ? `불량: ${r.defectReason}` : null, r.lossReason ? `로스: ${r.lossReason}` : null, r.note].filter(Boolean).join(" · ") || "—"}</TD>
+                      <TD>
+                        {r.cancelledAt ? (
+                          <span className="no-underline">
+                            <Badge tone="neutral">취소됨</Badge> {r.cancelReason}
+                          </span>
+                        ) : (
+                          [r.defectReason ? `불량: ${r.defectReason}` : null, r.lossReason ? `로스: ${r.lossReason}` : null, r.note].filter(Boolean).join(" · ") || "—"
+                        )}
+                      </TD>
+                      {showCancel ? (
+                        <TD>{r.cancelledAt ? null : <ResultCancelButton id={r.id} summary={`${formatDateTime(r.recordedAt)} 실적 — 양품 ${formatQty(r.goodQty)} · 불량 ${formatQty(r.defectQty)} · 로스 ${formatQty(r.lossQty)}`} />}</TD>
+                      ) : null}
                     </TR>
                   ))}
                 </TBody>

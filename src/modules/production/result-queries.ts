@@ -52,7 +52,7 @@ export async function getProducedTotals(workOrderIds: readonly number[], db: DbO
       results: sql<number>`count(*)::int`,
     })
     .from(productionResult)
-    .where(inArray(productionResult.workOrderId, [...new Set(workOrderIds)]))
+    .where(and(inArray(productionResult.workOrderId, [...new Set(workOrderIds)]), isNull(productionResult.cancelledAt)))
     .groupBy(productionResult.workOrderId);
   for (const r of rows) out.set(r.workOrderId, { good: r.good, defect: r.defect, loss: r.loss, results: r.results });
   return out;
@@ -219,7 +219,7 @@ export async function getFloorWorkOrder(id: number, asOf: string, db: DbOrTx = g
       .select({ warehouseId: productionResult.warehouseId })
       .from(productionResult)
       .innerJoin(workOrder, eq(workOrder.id, productionResult.workOrderId))
-      .where(and(eq(workOrder.itemId, card.itemId), sql`${productionResult.warehouseId} is not null`))
+      .where(and(eq(workOrder.itemId, card.itemId), sql`${productionResult.warehouseId} is not null`, isNull(productionResult.cancelledAt)))
       .orderBy(desc(productionResult.id))
       .limit(1),
     db.select({ id: warehouse.id, storageCondition: warehouse.storageCondition }).from(warehouse).where(eq(warehouse.isActive, true)).orderBy(asc(warehouse.name), asc(warehouse.id)),
@@ -345,7 +345,7 @@ async function loadVariances(orders: readonly { id: number; bomId: number }[], t
       .from(materialConsumption)
       .innerJoin(productionResult, eq(productionResult.id, materialConsumption.productionResultId))
       .innerJoin(item, eq(item.id, materialConsumption.itemId))
-      .where(inArray(productionResult.workOrderId, orders.map((o) => o.id)))
+      .where(and(inArray(productionResult.workOrderId, orders.map((o) => o.id)), isNull(productionResult.cancelledAt)))
       .groupBy(productionResult.workOrderId, materialConsumption.itemId, item.code, item.name, item.unit),
   ]);
   const baseQty = new Map(heads.map((h) => [h.id, h.baseQty]));
@@ -442,6 +442,9 @@ export type ExecutionResult = {
   recordedBy: string | null;
   lotNo: string | null;
   warehouseName: string | null;
+  /** 취소된 실적(합계·원가에서 빠진다) */
+  cancelledAt: Date | null;
+  cancelReason: string | null;
 };
 export type ExecutionInputLot = { itemCode: string; itemName: string; unit: string; lotId: number; lotNo: string; supplierLotNo: string | null; origin: LotOrigin; expiresOn: string | null; qty: string };
 export type ExecutionOutputLot = { lotId: number; lotNo: string; status: LotStatus; manufacturedOn: string | null; expiresOn: string | null; qty: string; unitCost: string | null };
@@ -506,6 +509,8 @@ export async function getWorkOrderExecution(id: number, options: { includeAmount
         recordedBy: employee.name,
         lotNo: lot.lotNo,
         warehouseName: warehouse.name,
+        cancelledAt: productionResult.cancelledAt,
+        cancelReason: productionResult.cancelReason,
       })
       .from(productionResult)
       .leftJoin(employee, eq(employee.id, productionResult.recordedByEmployeeId))
@@ -529,7 +534,7 @@ export async function getWorkOrderExecution(id: number, options: { includeAmount
       .innerJoin(productionResult, eq(productionResult.id, materialConsumption.productionResultId))
       .innerJoin(lot, eq(lot.id, materialConsumption.lotId))
       .innerJoin(item, eq(item.id, materialConsumption.itemId))
-      .where(eq(productionResult.workOrderId, id))
+      .where(and(eq(productionResult.workOrderId, id), isNull(productionResult.cancelledAt)))
       .groupBy(item.code, item.name, item.unit, lot.id)
       .orderBy(asc(item.code), asc(lot.id)),
     db
@@ -540,7 +545,7 @@ export async function getWorkOrderExecution(id: number, options: { includeAmount
         manufacturedOn: lot.manufacturedOn,
         expiresOn: lot.expiresOn,
         unitCost: lot.unitCost,
-        qty: sql<string>`coalesce((select sum(r.good_qty) from production_result r where r.lot_id = "lot"."id"), 0)::numeric(14,3)::text`,
+        qty: sql<string>`coalesce((select sum(r.good_qty) from production_result r where r.lot_id = "lot"."id" and r.cancelled_at is null), 0)::numeric(14,3)::text`,
       })
       .from(lot)
       .where(eq(lot.workOrderId, id))

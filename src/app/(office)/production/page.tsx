@@ -71,7 +71,7 @@ export default async function ProductionPage({ searchParams }: PageProps<"/produ
     const query = `tab=results&from=${from}&to=${to}`;
     content = (
       <>
-        {execution ? <ExecutionDetail execution={execution} closeHref={`/production?${query}`} /> : null}
+        {execution ? <ExecutionDetail execution={execution} closeHref={`/production?${query}`} canCancelResult={can(user, "production.plan")} /> : null}
         {openId !== null && !execution ? <p className="mb-4 text-sm text-danger" data-testid="wo-execution-missing">생산지시를 찾을 수 없습니다.</p> : null}
         <Form key={`${from}|${to}`} action="/production" className="mb-4 flex flex-wrap items-end gap-2" role="search">
           <input type="hidden" name="tab" value="results" />

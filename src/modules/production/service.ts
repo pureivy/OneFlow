@@ -174,7 +174,7 @@ export async function cancelWorkOrder(tx: Tx, args: { actor: Actor; input: Cance
   if (!row) throw new UserError("생산지시를 찾을 수 없습니다.");
   if (row.status === "cancelled") throw new UserError("이미 취소된 생산지시입니다.");
   if (row.status === "in_progress") {
-    const recorded = await tx.select({ id: productionResult.id }).from(productionResult).where(eq(productionResult.workOrderId, row.id)).limit(1);
+    const recorded = await tx.select({ id: productionResult.id }).from(productionResult).where(and(eq(productionResult.workOrderId, row.id), isNull(productionResult.cancelledAt))).limit(1);
     if (recorded.length > 0) throw new UserError("실적이 등록된 생산지시는 취소할 수 없습니다. 현장에서 완료 처리해 주세요.");
     if (row.updatedAt.getTime() !== input.version) throw new UserError(STALE_MESSAGE);
   } else {

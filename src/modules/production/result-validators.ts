@@ -174,3 +174,9 @@ export const laborRateSchema = z.object({
     return toAmount(parsed);
   }),
 });
+
+/** 생산 실적 취소(2026-12-04): 작업 중인 지시에서만, 사유 필수 */
+export const cancelResultSchema = z.object({
+  id: requiredId("실적을 찾을 수 없습니다."),
+  reason: requiredText(200, "취소 사유를 적어 주세요."),
+});

@@ -434,6 +434,8 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   "src/modules/orders/actions.ts#saveLeadAction": { expect: SALES_EDIT },
   // M6 생산계획·지시: 등록·수정·확정·취소 모두 production.plan
   "src/modules/production/actions.ts#createWorkOrderAction": { expect: PRODUCTION_PLAN },
+  // 생산 실적 취소(2026-12-04): 작업 중인 지시에서만 — service 가 검사
+  "src/modules/production/result-actions.ts#cancelProductionResultAction": { expect: PRODUCTION_PLAN },
   "src/modules/production/actions.ts#updateWorkOrderAction": { expect: PRODUCTION_PLAN },
   "src/modules/production/actions.ts#releaseWorkOrderAction": { expect: PRODUCTION_PLAN },
   "src/modules/production/actions.ts#cancelWorkOrderAction": { expect: PRODUCTION_PLAN },

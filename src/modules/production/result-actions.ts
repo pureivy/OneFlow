@@ -7,8 +7,8 @@ import { requireActionUser } from "@/lib/auth";
 import { now } from "@/lib/clock";
 import { withTx } from "@/lib/db";
 import { checkbox, requiredId } from "@/modules/master/validators";
-import { saveLaborRate, saveQcCheck, setQcCheckActive, verifyQcRecord } from "./result-service";
-import { laborRateSchema, qcCheckSchema, verifyQcSchema } from "./result-validators";
+import { cancelProductionResult, saveLaborRate, saveQcCheck, setQcCheckActive, verifyQcRecord } from "./result-service";
+import { cancelResultSchema, laborRateSchema, qcCheckSchema, verifyQcSchema } from "./result-validators";
 
 /** 사무 화면의 품질·설정 액션(M7). 실적 등록은 패드 액션(floor-actions.ts)으로만 한다. */
 
@@ -61,5 +61,19 @@ export async function saveLaborRateAction(_prev: ActionResult | null, formData: 
     const result = await withTx((tx) => saveLaborRate(tx, { actor: user, rate: input.rate }));
     revalidatePath("/settings");
     return { ok: true, message: result.changed ? "표준 가공비 단가를 저장했습니다." : "바뀐 내용이 없습니다." };
+  });
+}
+
+/** 생산 실적 취소(production.plan = 생산 부서장·직원, 2026-12-04). 작업 중인 지시에서만 — service 가 검사한다. 다시 입력은 패드에서 한다. */
+export async function cancelProductionResultAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("production.plan");
+    const input = cancelResultSchema.parse(formToObject(formData));
+    const at = await now();
+    const result = await withTx((tx) => cancelProductionResult(tx, { actor: user, resultId: input.id, reason: input.reason, now: at }));
+    revalidatePath("/production");
+    revalidatePath("/inventory");
+    revalidatePath("/floor/production");
+    return { ok: true, message: `${result.woNo} 의 실적을 취소했습니다. 재고를 되돌렸습니다. 맞는 수량은 패드에서 다시 입력합니다.` };
   });
 }

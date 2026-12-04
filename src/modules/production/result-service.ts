@@ -302,6 +302,65 @@ export async function registerProductionResult(
   return out;
 }
 
+// ───────────────────────── 실적 취소 ─────────────────────────
+
+/**
+ * 생산 실적 취소(2026-12-04, 사유 필수). **작업 중인 지시에서만** 한다 — 이 단계의 생산 LOT 은 격리라 출고·투입되지 않아 잔고가 남아 있다.
+ * 완료된 지시의 실적은 지금처럼 재고 조정으로 바로잡는다(지시를 다시 열지 않는다).
+ * 원장은 추가 전용이라 등록 때의 줄은 그대로 두고 ref 없는 조정으로 되돌린다: 생산 LOT 에서 양품만큼 −, 투입 자재는 원 LOT·원 창고로 +.
+ * 실적 행에는 취소 시각·사람·사유를 적고, 취소된 실적은 합계·진행률·원가·지시 취소 조건에 넣지 않는다.
+ * 잠금 순서는 등록과 같다(지시 → 품목). 생산 LOT 을 다른 창고로 옮겼거나 잔고가 모자라면 postMovement 가 거부한다.
+ */
+export async function cancelProductionResult(
+  tx: Tx,
+  args: { actor: Actor; resultId: number; reason: string; now: Date },
+): Promise<{ resultId: number; woNo: string }> {
+  const { actor, now } = args;
+  const reason = args.reason.trim();
+  if (reason === "") throw new UserError("취소 사유를 적어 주세요.");
+  const [head] = await tx.select({ workOrderId: productionResult.workOrderId }).from(productionResult).where(eq(productionResult.id, args.resultId)).limit(1);
+  if (!head) throw new UserError("실적을 찾을 수 없습니다.");
+  const order = await lockWorkOrder(tx, head.workOrderId);
+  // 지시를 잠근 뒤 새 문장으로 다시 읽는다(같은 실적의 동시 취소는 지시 잠금에서 줄을 선다).
+  const [result] = await tx.select().from(productionResult).where(eq(productionResult.id, args.resultId)).limit(1);
+  if (result.cancelledAt !== null) throw new UserError("이미 취소된 실적입니다.");
+  if (order.status !== "in_progress") {
+    throw new UserError(`${WORK_ORDER_STATUS_LABELS[order.status]} 상태의 생산지시라 실적을 취소할 수 없습니다. 재고가 틀렸으면 재고 조정으로 바로잡아 주세요.`);
+  }
+  const consumed = await tx
+    .select({ itemId: materialConsumption.itemId, lotId: materialConsumption.lotId, warehouseId: materialConsumption.warehouseId, qty: materialConsumption.qty })
+    .from(materialConsumption)
+    .where(eq(materialConsumption.productionResultId, result.id))
+    .orderBy(asc(materialConsumption.id));
+  await lockItems(tx, [order.itemId, ...consumed.map((c) => c.itemId)]);
+
+  const label = `생산 실적 취소 ${order.woNo}: ${reason}`;
+  const movements: MovementLine[] = consumed.map((c) => ({ itemId: c.itemId, lotId: c.lotId, warehouseId: c.warehouseId, qty: toQty(c.qty), moveType: "adjust", reason: label }));
+  if (dec(result.goodQty).gt(0) && result.lotId !== null && result.warehouseId !== null) {
+    movements.push({ itemId: order.itemId, lotId: result.lotId, warehouseId: result.warehouseId, qty: toQty(dec(result.goodQty).times(-1)), moveType: "adjust", reason: label });
+  }
+  if (movements.length > 0) {
+    try {
+      await postMovement(tx, { actor, lines: movements, movedAt: now });
+    } catch (error) {
+      if (error instanceof UserError) throw new UserError(`실적을 되돌릴 수 없습니다. ${error.message} (생산 LOT 을 다른 창고로 옮겼으면 먼저 원래 창고로 옮겨 주세요.)`);
+      throw error;
+    }
+  }
+  await tx.update(productionResult).set({ cancelledAt: now, cancelledBy: actor.id, cancelReason: reason }).where(eq(productionResult.id, result.id));
+  await tx.update(workOrder).set({ updatedAt: nextRowVersion(order.updatedAt, now) }).where(eq(workOrder.id, order.id));
+  await writeAudit(tx, {
+    actor,
+    action: "status",
+    entityTable: "production_result",
+    entityId: result.id,
+    before: { cancelledAt: null },
+    after: { cancelledAt: now, workOrderId: order.id, goodQty: result.goodQty, defectQty: result.defectQty, lossQty: result.lossQty, lotId: result.lotId, warehouseId: result.warehouseId, consumptions: consumed },
+    reason,
+  });
+  return { resultId: result.id, woNo: order.woNo };
+}
+
 // ───────────────────────── 품질 점검 기록 ─────────────────────────
 
 export type RecordedQc = { recorded: number; failed: number; failedLabels: string[] };
@@ -406,7 +465,7 @@ export async function completeWorkOrder(
   const results = await tx
     .select({ goodQty: productionResult.goodQty })
     .from(productionResult)
-    .where(eq(productionResult.workOrderId, order.id));
+    .where(and(eq(productionResult.workOrderId, order.id), isNull(productionResult.cancelledAt)));
   if (results.length === 0) throw new UserError("실적을 먼저 입력해 주세요. 수량을 한 번도 입력하지 않은 지시는 완료할 수 없습니다.");
   const goodTotal = results.reduce((acc, r) => acc.plus(r.goodQty), dec(0));
 
@@ -451,7 +510,7 @@ export async function completeWorkOrder(
     .from(materialConsumption)
     .innerJoin(productionResult, eq(productionResult.id, materialConsumption.productionResultId))
     .innerJoin(lot, eq(lot.id, materialConsumption.lotId))
-    .where(eq(productionResult.workOrderId, order.id));
+    .where(and(eq(productionResult.workOrderId, order.id), isNull(productionResult.cancelledAt)));
   const materialCost = consumed.reduce((acc, c) => acc.plus(dec(c.qty).times(c.unitCost ?? "0")), dec(0));
   const uncostedLotIds = [...new Set(consumed.filter((c) => c.unitCost === null).map((c) => c.lotId))];
   const laborRate = await getLaborRate(tx);
