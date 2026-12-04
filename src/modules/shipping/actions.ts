@@ -3,12 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { formToObject, runAction, type ActionResult } from "@/lib/action";
 import { requireActionUser } from "@/lib/auth";
+import { ForbiddenError } from "@/lib/authz";
 import { now, today } from "@/lib/clock";
 import { withTx } from "@/lib/db";
 import { formatQty } from "@/lib/decimal";
 import { newPadRequestId, withPadRequest } from "@/modules/inventory/pad-request";
-import { cancelShipment, createReturn, createShipment, inspectReturn, reallocateShipment, receiveReturn, saveShipmentInfo } from "./service";
-import { cancelShipmentSchema, createReturnSchema, createShipmentSchema, inspectReturnSchema, returnIdSchema, shipmentIdSchema, shipmentInfoSchema } from "./validators";
+import { cancelShipment, createReturn, officeConfirmShipment, createShipment, inspectReturn, reallocateShipment, receiveReturn, saveShipmentInfo } from "./service";
+import { cancelShipmentSchema, createReturnSchema, officeConfirmSchema, createShipmentSchema, inspectReturnSchema, returnIdSchema, shipmentIdSchema, shipmentInfoSchema } from "./validators";
 
 /**
  * 출고·물류 사무 화면의 액션(M9).
@@ -115,5 +116,22 @@ export async function inspectReturnAction(_prev: ActionResult | null, formData: 
     const result = await withTx((tx) => inspectReturn(tx, { actor: user, input, now: at }));
     revalidateShipping();
     return { ok: true, message: `검수를 마쳤습니다(재입고 ${result.restocked}줄, 폐기 ${result.scrapped}줄).` };
+  });
+}
+
+/**
+ * 사무 PC 출고 확정(shipment.plan = 물류 부서장·직원, 2026-12-04). 현장 단말은 거부한다(패드는 LOT 을 찍어 확정한다).
+ * 저장된 할당대로 담아 확정한다 — 사유가 출고에 남고 목록·패널에 "사무 확정"으로 보인다.
+ */
+export async function officeConfirmShipmentAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("shipment.plan");
+    if (user.role === "floor") throw new ForbiddenError();
+    const { shipmentId, reason, partial } = officeConfirmSchema.parse(formToObject(formData));
+    const [at, todayStr] = [await now(), await today()];
+    const result = await withTx((tx) => officeConfirmShipment(tx, { actor: user, shipmentId, reason, partial, today: todayStr, now: at }));
+    revalidateShipping();
+    revalidatePath("/finance");
+    return { ok: true, message: `${result.shipmentNo} 을(를) 확정했습니다. 거래명세서 ${result.statementNo}.` };
   });
 }

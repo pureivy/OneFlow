@@ -32,3 +32,8 @@
 - **입고 단가 정정** `correctPurchaseReceiptPrice`, 액션 `correctReceiptPriceAction`(`finance.edit` + `view_amount`), `/finance` 매입 탭의 살아 있는 매입 줄 "단가 정정". 재고는 그대로. 살아 있는 매입을 되돌리고(오늘), `purchase_receipt.unit_price`·`lot.unit_cost`를 새 값으로, 새 단가로 새 매입(오늘). 이미 굳은 원가(그 LOT 을 투입해 완료된 지시, 그 LOT 이 나간 매출)는 다시 계산하지 않는다. 단가가 아직 없는 입고는 지금처럼 "단가 미입력 입고"(`setPurchaseReceiptPrice` — 취소된 입고는 거부).
 - **매입 되돌림**(`purchase_invoice.kind = 'reversal'`, `reverses_id` 유니크, 금액 ≤ 0 — CHECK). `reversePurchaseInvoiceForReceipt`(`finance/service.ts`)가 만든다. 날짜는 되돌린 날이라 지난 달 매입·미지급금은 바뀌지 않는다. "입고당 살아 있는 매입(되돌려지지 않은 purchase) 1건"은 입고 행 잠금 아래에서 service 가 지킨다(입고당 유니크는 0016 에서 풀었다). `purchase_invoice.unit_price`는 그 매입을 만들 때의 단가(0016 이 기존 행을 입고 단가로 채웠다).
 - 읽는 쪽: 합계(잔액·조회 합계)는 음수 행이 그대로 상쇄한다. 매입 목록은 `kind`·`live`(정정 가능)·행의 단가를 보여 준다. 거래처 원장의 되돌림 줄은 품목 이름 뒤에 "(되돌림)". 이카운트 구매 자료는 되돌려지지 않은 purchase 만 낸다(되돌림 행 제외 — 이미 넘긴 원 매입은 이카운트에서 직접 고친다).
+
+## 매출 취소 (2026-12-04)
+
+- `sales_invoice.kind = 'cancel'`: 매출이 있는 확정 출고를 재무가 취소할 때 원 매출을 그대로 뒤집은 음수 행(출고 id 필수, 금액·원가 ≤ 0, 출고당 1건). 날짜는 취소한 날 — 지난 달 매출·손익·미수금은 바뀌지 않는다. 원가도 전부 되돌린다(재고가 원 LOT 으로 전량 돌아오므로). 세부·다시 입력 흐름은 `docs/conventions/shipping.md`의 "매출 취소·사무 PC 출고 확정".
+- 유니크: `sales_invoice_shipment_uq`는 kind = 'sale' 만, `sales_invoice_cancel_uq`는 kind = 'cancel' 만(0017).

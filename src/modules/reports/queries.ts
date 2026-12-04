@@ -95,6 +95,8 @@ export async function getPartnerProfitability(range: DateRange, options: AmountO
     g.cost = g.cost.plus(inv.costAmount);
     if (inv.hasUncosted) g.uncosted = true;
     if (inv.kind === "sale") g.saleCount += 1;
+    // 매출 취소(2026-12-04)는 건수에서 한 건을 뺀다(금액은 음수 행이 상쇄한다)
+    else if (inv.kind === "cancel") g.saleCount -= 1;
     else g.returnCount += 1;
     groups.set(inv.partnerId, g);
   }

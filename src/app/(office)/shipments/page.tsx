@@ -87,6 +87,7 @@ export default async function ShipmentsPage({ searchParams }: PageProps<"/shipme
         requestIds={{ shipment: newPadRequestId(), salesReturn: newPadRequestId() }}
         listParams={tab === "done" ? { from, to, partner: partnerId === null ? null : String(partnerId) } : {}}
         listPage={tab === "done" ? donePage.page : 1}
+        canCancelSale={can(user, "finance.edit") && canViewAmount}
       />
       {tab === "done" ? <Pager total={doneTotal} page={donePage.page} basePath="/shipments" params={{ tab: "done", from, to, partner: partnerId === null ? null : String(partnerId) }} /> : null}
       <AutoRefresh />

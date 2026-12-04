@@ -120,6 +120,8 @@ export const shipment = pgTable(
     confirmedBy: integer("confirmed_by").references(() => appUser.id),
     confirmedByEmployeeId: integer("confirmed_by_employee_id").references(() => employee.id),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    /** 사무 PC 출고 확정(2026-12-04)의 사유. 패드에서 LOT 을 찍지 않고 저장된 할당대로 확정한 출고에만 있다 */
+    officeConfirmReason: text("office_confirm_reason"),
     note: text("note"),
     createdBy: integer("created_by").references(() => appUser.id),
     ...timestamps,

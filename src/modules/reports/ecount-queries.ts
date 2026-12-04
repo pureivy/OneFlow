@@ -119,7 +119,8 @@ async function loadSalesDocs(range: DateRange, db: DbOrTx): Promise<EcountSource
     .from(salesInvoice)
     .innerJoin(partner, eq(partner.id, salesInvoice.partnerId))
     .leftJoin(shipment, eq(shipment.id, salesInvoice.shipmentId))
-    .where(and(inRange, eq(salesInvoice.kind, "sale")))
+    // 매출 취소된 매출(cancel 행이 있는 출고)은 넣지 않는다(2026-12-04 — 이미 넘긴 자료는 이카운트에서 직접 고친다)
+    .where(and(inRange, eq(salesInvoice.kind, "sale"), sql`not exists (select 1 from sales_invoice c where c.kind = 'cancel' and c.shipment_id = ${salesInvoice.shipmentId})`))
     .orderBy(asc(salesInvoice.recognizedOn), asc(salesInvoice.id));
 
   const itemIds = [...new Set(invoices.flatMap((inv) => inv.lines.map((l) => l.itemId)))];

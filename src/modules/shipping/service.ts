@@ -30,7 +30,7 @@ import { UserError } from "@/lib/errors";
 import { getCompanyName } from "@/lib/settings";
 import { compareFefo, isLotAvailable, listFefoCandidates, planFefo } from "@/modules/inventory/queries";
 import { shipmentReservationsExcluding } from "@/modules/inventory/reservation";
-import { createSalesInvoiceForReturn, createSalesInvoiceForShipment, hasSalesInvoiceForShipment } from "@/modules/finance/service";
+import { createSalesInvoiceCancelForShipment, createSalesInvoiceForReturn, createSalesInvoiceForShipment, hasSalesInvoiceForShipment } from "@/modules/finance/service";
 import { balanceKey, lockItems, postMovement, readBalances } from "@/modules/inventory/service";
 import { recomputeOrderClosure } from "@/modules/orders/service";
 import { WRONG_ITEM_MESSAGE } from "./labels";
@@ -664,9 +664,19 @@ export async function confirmShipment(
  *   나간 수량을 원 LOT·원 창고로 되돌린다. 원장에는 ref 를 붙일 수 있는 역분개 유형이 없어 조정(adjust +, 사유에 출고번호)으로 쓴다.
  *   거래명세서 행은 지우지 않는다(번호를 다시 쓰지 않는다). 취소된 출고의 명세서 PDF 는 열리지 않는다.
  */
-export const CONFIRMED_SALE_CANCEL_MESSAGE = "매출이 생성된 확정 출고는 취소할 수 없습니다. 반품으로 처리해 주세요.";
+export const CONFIRMED_SALE_CANCEL_MESSAGE = "매출이 생성된 확정 출고입니다. 관리 부서(재무)가 \"매출 취소\"로 되돌리거나, 물건이 돌아왔으면 반품으로 처리해 주세요.";
 
-export async function cancelShipment(tx: Tx, args: { actor: Actor; shipmentId: number; reason: string; now: Date }): Promise<void> {
+export async function cancelShipment(
+  tx: Tx,
+  args: {
+    actor: Actor;
+    shipmentId: number;
+    reason: string;
+    now: Date;
+    /** 매출이 있는 확정 출고도 취소한다(매출 취소, 2026-12-04 — finance.edit 의 액션만 true). 매출은 음수 cancel 행으로 되돌린다 */
+    cancelSale?: boolean;
+  },
+): Promise<{ cancelInvoiceNo: string | null }> {
   const { actor, now } = args;
   const reason = requireReason(args.reason);
   const head = await lockShipment(tx, args.shipmentId, { withOrder: true });
@@ -674,7 +684,7 @@ export async function cancelShipment(tx: Tx, args: { actor: Actor; shipmentId: n
   if (head.status === "confirmed") {
     const returns = await tx.select({ id: salesReturn.id }).from(salesReturn).where(eq(salesReturn.shipmentId, head.id)).limit(1);
     if (returns.length > 0) throw new UserError("반품·교환이 접수된 출고는 취소할 수 없습니다. 반품으로 처리해 주세요.");
-    if (await hasSalesInvoiceForShipment(tx, head.id)) throw new UserError(CONFIRMED_SALE_CANCEL_MESSAGE);
+    if (!args.cancelSale && (await hasSalesInvoiceForShipment(tx, head.id))) throw new UserError(CONFIRMED_SALE_CANCEL_MESSAGE);
     const lines = await loadLines(tx, head.id);
     await lockItems(tx, lines.map((l) => l.itemId));
     const picks = (await loadPicks(tx, lines.map((l) => l.id))).filter((p) => dec(p.pickedQty).gt(0));
@@ -689,7 +699,42 @@ export async function cancelShipment(tx: Tx, args: { actor: Actor; shipmentId: n
     .set({ status: "cancelled", cancelledAt: now, confirmedAt: null, isPartial: false, deliveryStatus: "preparing", deliveredOn: null, updatedAt: now })
     .where(eq(shipment.id, head.id));
   await writeAudit(tx, { actor, action: "status", entityTable: "shipment", entityId: head.id, before: { status: head.status, confirmedAt: head.confirmedAt, isPartial: head.isPartial }, after: { status: "cancelled" }, reason });
+  let cancelInvoiceNo: string | null = null;
+  if (head.status === "confirmed" && args.cancelSale) {
+    const cancelled = await createSalesInvoiceCancelForShipment(tx, { actor, shipmentId: head.id, shipmentNo: head.shipmentNo, reason, recognizedOn: seoulDate(now), today: seoulDate(now), now });
+    cancelInvoiceNo = cancelled?.invoiceNo ?? null;
+  }
   if (head.status === "confirmed" && head.salesOrderId !== null) await recomputeOrderClosure(tx, { orderId: head.salesOrderId, actor, now });
+  return { cancelInvoiceNo };
+}
+
+/**
+ * 사무 PC 출고 확정(2026-12-04, 사유 필수). 패드에서 LOT 을 찍지 않고 **저장된 할당(선입선출)대로** 담은 뒤 패드와 같은 `confirmShipment`로 확정한다
+ * (재고 차감·거래명세서·매출·발주 종결이 한 트랜잭션). 매출 취소 뒤 다시 확정하는 경우처럼 물건이 이미 나갔거나 스캐너를 쓸 수 없을 때를 위한 길이다.
+ * 할당이 계획보다 적으면 partial(부분출고)을 명시해야 한다. 담는 검사(LOT 상태·소비기한·남은 수량)는 pickShipment 그대로 거친다.
+ * 확정한 출고에는 사유를 `office_confirm_reason`으로 남기고, 감사 기록에도 남긴다.
+ */
+export async function officeConfirmShipment(
+  tx: Tx,
+  args: { actor: Actor; shipmentId: number; reason: string; partial: boolean; today: string; now: Date },
+): Promise<ConfirmResult> {
+  const { actor, today, now } = args;
+  const reason = requireReason(args.reason);
+  const head = await lockShipment(tx, args.shipmentId, { withOrder: false });
+  if (head.status === "confirmed") throw new UserError("이미 확정된 출고입니다.");
+  if (head.status === "cancelled") throw new UserError("취소된 출고입니다.");
+  const lines = await loadLines(tx, head.id);
+  const picks = await loadPicks(tx, lines.map((l) => l.id));
+  for (const p of picks) {
+    const rest = dec(p.allocatedQty).minus(p.pickedQty);
+    if (rest.lte(0)) continue;
+    await pickShipment(tx, { actor, employeeId: null, input: { shipmentId: head.id, lotId: p.lotId, warehouseId: p.warehouseId, qty: toQty(rest), acceptOlderLot: true }, today, now });
+  }
+  if (!picks.some((p) => dec(p.allocatedQty).gt(0) || dec(p.pickedQty).gt(0))) throw new UserError("할당된 재고가 없습니다. \"다시 할당\"으로 재고를 잡은 뒤 확정해 주세요.");
+  const result = await confirmShipment(tx, { actor, employeeId: null, shipmentId: head.id, partial: args.partial, today, now });
+  await tx.update(shipment).set({ officeConfirmReason: reason }).where(eq(shipment.id, head.id));
+  await writeAudit(tx, { actor, action: "override", entityTable: "shipment", entityId: head.id, after: { officeConfirm: true, statementNo: result.statementNo, isPartial: result.isPartial }, reason });
+  return result;
 }
 
 // ───────────────────────── 반품·교환 ─────────────────────────

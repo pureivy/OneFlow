@@ -10,6 +10,8 @@ import { withTx } from "@/lib/db";
 import { formatAmount } from "@/lib/decimal";
 import { UserError } from "@/lib/errors";
 import { correctPurchaseReceiptPrice, setPurchaseReceiptPrice } from "@/modules/inventory/operations";
+import { cancelShipment } from "@/modules/shipping/service";
+import { cancelShipmentSchema } from "@/modules/shipping/validators";
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, updatePurchaseOrder } from "./purchase-service";
 import { createPayment, deletePayment } from "./service";
 import { correctReceiptPriceSchema, deletePaymentSchema, paymentSchema, purchaseOrderLinesSchema, purchaseOrderReasonSchema, purchaseOrderSchema, receiptPriceSchema } from "./validators";
@@ -133,5 +135,23 @@ export async function correctReceiptPriceAction(_prev: ActionResult | null, form
     revalidateFinance();
     revalidatePath("/inventory");
     return { ok: true, message: `${result.receiptNo}: 원 매입을 되돌리고 새 매입 ${formatAmount(result.totalAmount)}원(부가세 포함)을 만들었습니다.` };
+  });
+}
+
+/**
+ * 매출 취소(finance.edit + view_amount, 2026-12-04): 매출이 있는 확정 출고를 취소한다. 재고는 원 LOT·원 창고로 돌아오고(adjust +),
+ * 매출은 오늘 날짜의 음수 cancel 행으로 되돌리며, 발주는 다시 열린다. 반품·교환이 접수된 출고는 service 가 거부한다.
+ * 다시 입력: 발주 단가를 고친 뒤 새 출고계획 → 사무 확정(물건이 이미 나갔으므로).
+ */
+export async function cancelSaleAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  return runAction(async () => {
+    const user = await requireActionUser("finance.edit");
+    if (!can(user, "view_amount")) throw new ForbiddenError();
+    const { shipmentId, reason } = cancelShipmentSchema.parse(formToObject(formData));
+    const at = await now();
+    const result = await withTx((tx) => cancelShipment(tx, { actor: user, shipmentId, reason, now: at, cancelSale: true }));
+    revalidateFinance();
+    for (const path of ["/shipments", "/orders", "/inventory", "/reports"]) revalidatePath(path);
+    return { ok: true, message: result.cancelInvoiceNo ? `출고와 매출을 취소했습니다(취소 매출 ${result.cancelInvoiceNo}). 발주에서 새 출고계획을 만들어 다시 확정하세요.` : "출고를 취소했습니다." };
   });
 }

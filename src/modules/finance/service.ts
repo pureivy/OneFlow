@@ -267,10 +267,63 @@ export async function createSalesInvoiceForReturn(tx: Tx, args: ReturnInvoiceArg
   return { id: created.id, invoiceNo, replayed: false };
 }
 
-/** 그 출고에 매출이 있는가(확정 출고 취소 차단에 쓴다). */
+/** 그 출고에 (취소되지 않은) 매출이 있는가(확정 출고 취소 차단에 쓴다). */
 export async function hasSalesInvoiceForShipment(tx: Tx, shipmentId: number): Promise<boolean> {
-  const rows = await tx.select({ id: salesInvoice.id }).from(salesInvoice).where(eq(salesInvoice.shipmentId, shipmentId)).limit(1);
-  return rows.length > 0;
+  const rows = await tx.select({ kind: salesInvoice.kind }).from(salesInvoice).where(eq(salesInvoice.shipmentId, shipmentId));
+  return rows.some((r) => r.kind === "sale") && !rows.some((r) => r.kind === "cancel");
+}
+
+/**
+ * 매출 취소(2026-12-04): 확정 출고를 취소할 때 같은 트랜잭션에서 그 출고의 매출을 음수로 뒤집은 cancel 행 1건을 만든다.
+ * 금액·원가·줄 스냅샷을 그대로 뒤집는다(재고는 원 LOT·원 창고로 전량 돌아오므로 원가도 전부 되돌린다). 날짜는 취소한 날이라
+ * 지난 달의 매출·손익은 바뀌지 않는다. 출고당 1건(sales_invoice_cancel_uq). 매출이 없는 출고(교환·샘플)는 null.
+ */
+export async function createSalesInvoiceCancelForShipment(
+  tx: Tx,
+  args: { actor: Actor; shipmentId: number; shipmentNo: string; reason: string; recognizedOn: string; today: string; now: Date },
+): Promise<{ id: number; invoiceNo: string; originInvoiceNo: string } | null> {
+  const [sale] = await tx.select().from(salesInvoice).where(and(eq(salesInvoice.shipmentId, args.shipmentId), eq(salesInvoice.kind, "sale"))).limit(1);
+  if (!sale) return null;
+  const neg = (v: string) => toAmount(dec(v).times(-1));
+  const lines: SalesInvoiceLine[] = sale.lines.map((l) => ({ ...l, qty: toQty(dec(l.qty).times(-1)), supplyAmount: neg(l.supplyAmount), vatAmount: neg(l.vatAmount), supplyAmountKrw: neg(l.supplyAmountKrw), costAmount: neg(l.costAmount) }));
+  const invoiceNo = await nextDocNo(tx, "SI", args.today);
+  const values = {
+    supplyAmount: neg(sale.supplyAmount),
+    vatAmount: neg(sale.vatAmount),
+    totalAmount: neg(sale.totalAmount),
+    supplyAmountKrw: neg(sale.supplyAmountKrw),
+    vatAmountKrw: neg(sale.vatAmountKrw),
+    totalAmountKrw: neg(sale.totalAmountKrw),
+    costAmount: neg(sale.costAmount),
+  };
+  const [created] = await tx
+    .insert(salesInvoice)
+    .values({
+      invoiceNo,
+      kind: "cancel",
+      shipmentId: args.shipmentId,
+      partnerId: sale.partnerId,
+      recognizedOn: args.recognizedOn,
+      currency: sale.currency,
+      exchangeRate: sale.exchangeRate,
+      ...values,
+      hasUncosted: sale.hasUncosted,
+      lines,
+      note: `매출 취소 ${sale.invoiceNo}(출고 ${args.shipmentNo}): ${args.reason}`,
+      createdBy: args.actor.id,
+      createdAt: args.now,
+      updatedAt: args.now,
+    })
+    .returning({ id: salesInvoice.id });
+  await writeAudit(tx, {
+    actor: args.actor,
+    action: "create",
+    entityTable: "sales_invoice",
+    entityId: created.id,
+    after: { invoiceNo, kind: "cancel", shipmentId: args.shipmentId, originInvoiceNo: sale.invoiceNo, partnerId: sale.partnerId, recognizedOn: args.recognizedOn, totalAmountKrw: values.totalAmountKrw, costAmount: values.costAmount },
+    reason: args.reason,
+  });
+  return { id: created.id, invoiceNo, originInvoiceNo: sale.invoiceNo };
 }
 
 // ───────────────────────── 매입 ─────────────────────────

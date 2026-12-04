@@ -17,7 +17,7 @@ import { getWorkOrder } from "@/modules/production/plan-queries";
 import { listMaterialCandidates } from "@/modules/production/result-queries";
 import { completeWorkOrder, registerProductionResult, saveLaborRate, startWorkOrder } from "@/modules/production/result-service";
 import { createWorkOrder, releaseWorkOrder } from "@/modules/production/service";
-import { confirmShipment, createReturn, createShipment, inspectReturn, pickShipment, receiveReturn } from "@/modules/shipping/service";
+import { cancelShipment, confirmShipment, createReturn, createShipment, inspectReturn, officeConfirmShipment, pickShipment, receiveReturn } from "@/modules/shipping/service";
 import { getStatement } from "@/modules/shipping/ship-queries";
 import { createFieldWorker, createTestUser, resetAndSeed, testDb } from "../helpers/db";
 
@@ -363,6 +363,41 @@ describe("재무(M10)", () => {
     await expect(receive([{ itemId: items["PK-001"], warehouseId: warehouses["WH-A"], qty: "2", unitPrice: "60000000000000" }], { actor: admin, canSetPrice: true })).rejects.toThrow("금액이 너무 큽니다");
     expect(await testDb().select().from(purchaseReceipt)).toHaveLength(before);
     expect(await testDb().select().from(purchaseInvoice)).toEqual([]);
+  });
+
+  it("매출 취소(2026-12-04): 출고 확정과 매출을 함께 되돌리고(취소한 날의 음수 행, 원가 포함), 새 출고계획을 사무 PC 에서 확정해 다시 넣는다", async () => {
+    const o = await order("100");
+    const sh = await ship(o.id, o.lines[0].id, "100");
+    const [sale] = await invoices();
+    expect(sale).toMatchObject({ kind: "sale", supplyAmount: "3000000.00", totalAmountKrw: "3300000.00", costAmount: "950000.00" });
+    expect(await available("FG-001")).toBe("20.000");
+
+    // 물류의 일반 취소는 막힌다(매출 취소는 재무만)
+    await expect(tx((t) => cancelShipment(t, { actor: logistics, shipmentId: sh.id, reason: "[테스트]", now: NOW9 }))).rejects.toThrow(/매출 취소/);
+    expect(await tx((t) => cancelShipment(t, { actor: admin, shipmentId: sh.id, reason: "[테스트] 단가 오입력", now: NOW9, cancelSale: true }))).toMatchObject({ cancelInvoiceNo: expect.stringMatching(/^SI-/) });
+    const [, cancel] = await invoices();
+    expect(cancel).toMatchObject({ kind: "cancel", shipmentId: sh.id, recognizedOn: D9, supplyAmount: "-3000000.00", totalAmountKrw: "-3300000.00", costAmount: "-950000.00" });
+    expect(cancel.lines.map((l) => l.qty)).toEqual(["-100.000"]);
+    expect(await available("FG-001", D9)).toBe("120.000");
+    expect((await getPartnerBalances(D9, AMOUNT))!.receivable).toBe("0.00");
+    // 지난 날(확정일)의 미수금은 그대로다
+    expect((await getPartnerBalances(TODAY, AMOUNT))!.receivable).toBe("3300000.00");
+    expect((await getPartnerLedger(partners["C001"], D9, AMOUNT))!.entries.map((e) => e.kind)).toEqual(["sale", "cancel"]);
+    await expect(tx((t) => cancelShipment(t, { actor: admin, shipmentId: sh.id, reason: "[테스트]", now: NOW9, cancelSale: true }))).rejects.toThrow("이미 취소된 출고입니다.");
+
+    // 다시 넣기: 발주가 다시 열려 있어 새 출고계획을 만들고, 물건은 이미 나갔으므로 사무 PC 에서 할당대로 확정한다
+    const again = await tx((t) => createShipment(t, { actor: logistics, input: { kind: "normal", salesOrderId: o.id, plannedOn: D9, lines: [{ salesOrderLineId: o.lines[0].id, qty: "100" }] }, today: D9, now: NOW9 }));
+    await expect(tx((t) => officeConfirmShipment(t, { actor: logistics, shipmentId: again.id, reason: " ", partial: false, today: D9, now: NOW9 }))).rejects.toThrow(UserError);
+    const confirmed = await tx((t) => officeConfirmShipment(t, { actor: logistics, shipmentId: again.id, reason: "[테스트] 매출 취소 뒤 다시 확정", partial: false, today: D9, now: NOW9 }));
+    expect(confirmed).toMatchObject({ isPartial: false, orderStatus: "closed" });
+    const [, , resale] = await invoices();
+    expect(resale).toMatchObject({ kind: "sale", shipmentId: again.id, recognizedOn: D9, supplyAmount: "3000000.00", costAmount: "950000.00" });
+    expect(await available("FG-001", D9)).toBe("20.000");
+    expect((await getPartnerBalances(D9, AMOUNT))!.receivable).toBe("3300000.00");
+    const [office] = await testDb().select().from(auditLog).where(and(eq(auditLog.entityTable, "shipment"), eq(auditLog.entityId, String(again.id)), eq(auditLog.action, "override")));
+    expect(office.reason).toBe("[테스트] 매출 취소 뒤 다시 확정");
+    // 월 매출 건수: 매출 2 − 취소 1
+    expect((await getFinanceSummary(D9, AMOUNT))!.salesMonthCount).toBe(1);
   });
 
   it("입고 취소(2026-12-04): 재고 adjust −, 매입은 오늘 날짜 되돌림 행, 자동 종결된 발주는 다시 열린다. LOT 을 쓴 입고·이미 취소된 입고는 거부", async () => {

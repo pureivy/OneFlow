@@ -31,8 +31,8 @@ import { salesReturn, shipment } from "./shipping";
  *   매출이 생성된 확정 출고는 취소하지 않고 반품으로 처리한다(그래서 매출에 "무효" 상태가 없다).
  */
 
-export const SALES_INVOICE_KINDS = ["sale", "return"] as const;
-/** sale = 출고 확정으로 생긴 매출(금액 ≥ 0), return = 반품 검수로 생긴 음수 매출(금액 ≤ 0) */
+export const SALES_INVOICE_KINDS = ["sale", "return", "cancel"] as const;
+/** sale = 출고 확정으로 생긴 매출(금액 ≥ 0), return = 반품 검수로 생긴 음수 매출(금액 ≤ 0), cancel = 매출 취소(2026-12-04: 확정 출고 취소와 함께 원 매출을 음수로 뒤집은 행, 출고당 1건) */
 export type SalesInvoiceKind = (typeof SALES_INVOICE_KINDS)[number];
 
 export const PURCHASE_INVOICE_KINDS = ["purchase", "reversal"] as const;
@@ -124,10 +124,10 @@ export const salesInvoice = pgTable(
     ...timestamps,
   },
   (t) => [
-    check("sales_invoice_kind_check", sql`${t.kind} in ('sale','return')`),
+    check("sales_invoice_kind_check", sql`${t.kind} in ('sale','return','cancel')`),
     check(
       "sales_invoice_source_check",
-      sql`(${t.kind} = 'sale' and ${t.shipmentId} is not null and ${t.salesReturnId} is null) or (${t.kind} = 'return' and ${t.salesReturnId} is not null and ${t.shipmentId} is null)`,
+      sql`(${t.kind} in ('sale','cancel') and ${t.shipmentId} is not null and ${t.salesReturnId} is null) or (${t.kind} = 'return' and ${t.salesReturnId} is not null and ${t.shipmentId} is null)`,
     ),
     check("sales_invoice_currency_check", sql`${t.currency} ~ '^[A-Z]{3}$'`),
     check("sales_invoice_exchange_rate_check", sql`${t.exchangeRate} > 0 and (${t.currency} <> 'KRW' or ${t.exchangeRate} = 1)`),
@@ -137,12 +137,15 @@ export const salesInvoice = pgTable(
     ),
     check(
       "sales_invoice_sign_check",
-      sql`(${t.kind} = 'sale' and ${t.supplyAmount} >= 0 and ${t.vatAmount} >= 0 and ${t.supplyAmountKrw} >= 0 and ${t.vatAmountKrw} >= 0 and ${t.costAmount} >= 0) or (${t.kind} = 'return' and ${t.supplyAmount} <= 0 and ${t.vatAmount} <= 0 and ${t.supplyAmountKrw} <= 0 and ${t.vatAmountKrw} <= 0 and ${t.costAmount} <= 0)`,
+      sql`(${t.kind} = 'sale' and ${t.supplyAmount} >= 0 and ${t.vatAmount} >= 0 and ${t.supplyAmountKrw} >= 0 and ${t.vatAmountKrw} >= 0 and ${t.costAmount} >= 0) or (${t.kind} in ('return','cancel') and ${t.supplyAmount} <= 0 and ${t.vatAmount} <= 0 and ${t.supplyAmountKrw} <= 0 and ${t.vatAmountKrw} <= 0 and ${t.costAmount} <= 0)`,
     ),
     check("sales_invoice_lines_check", sql`jsonb_typeof(${t.lines}) = 'array'`),
     uniqueIndex("sales_invoice_shipment_uq")
       .on(t.shipmentId)
-      .where(sql`${t.shipmentId} is not null`),
+      .where(sql`${t.kind} = 'sale'`),
+    uniqueIndex("sales_invoice_cancel_uq")
+      .on(t.shipmentId)
+      .where(sql`${t.kind} = 'cancel'`),
     uniqueIndex("sales_invoice_return_uq")
       .on(t.salesReturnId)
       .where(sql`${t.salesReturnId} is not null`),

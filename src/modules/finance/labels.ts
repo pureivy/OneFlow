@@ -8,6 +8,6 @@ export const PURCHASE_ORDER_STATUS_LABELS: Record<PurchaseOrderStatus, string> =
 export const PURCHASE_ORDER_STATUS_TONES: Record<PurchaseOrderStatus, BadgeTone> = { open: "primary", closed: "neutral", cancelled: "neutral" };
 
 export const PAYMENT_DIRECTION_LABELS: Record<PaymentDirection, string> = { in: "입금", out: "지급" };
-export const SALES_INVOICE_KIND_LABELS: Record<SalesInvoiceKind, string> = { sale: "매출", return: "반품" };
+export const SALES_INVOICE_KIND_LABELS: Record<SalesInvoiceKind, string> = { sale: "매출", return: "반품", cancel: "매출 취소" };
 
-export const LEDGER_KIND_LABELS = { sale: "매출", return: "반품 매출", receipt_in: "입금", purchase: "매입", payment_out: "지급" } as const;
+export const LEDGER_KIND_LABELS = { sale: "매출", return: "반품 매출", cancel: "매출 취소", receipt_in: "입금", purchase: "매입", payment_out: "지급" } as const;

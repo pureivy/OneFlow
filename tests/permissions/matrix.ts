@@ -441,11 +441,13 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   "src/modules/production/actions.ts#updateWorkOrderAction": { expect: PRODUCTION_PLAN },
   "src/modules/production/actions.ts#releaseWorkOrderAction": { expect: PRODUCTION_PLAN },
   "src/modules/production/actions.ts#cancelWorkOrderAction": { expect: PRODUCTION_PLAN },
-  // M9 출고·물류(사무): 출고계획 등록·정보·다시 할당·취소 = shipment.plan(물류 부서장·직원 + 대표·시스템 관리자). 확정은 패드에서만 한다.
+  // M9 출고·물류(사무): 출고계획 등록·정보·다시 할당·취소 = shipment.plan(물류 부서장·직원 + 대표·시스템 관리자). 확정은 패드(스캔) 또는 사무 확정(officeConfirmShipmentAction, 사유 필수, 2026-12-04).
   "src/modules/shipping/actions.ts#createShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
   "src/modules/shipping/actions.ts#saveShipmentInfoAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
   "src/modules/shipping/actions.ts#reallocateShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
   "src/modules/shipping/actions.ts#cancelShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
+  // 사무 PC 출고 확정(2026-12-04) = shipment.plan, 현장 단말 거부
+  "src/modules/shipping/actions.ts#officeConfirmShipmentAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass" }) },
   // 반품·교환 접수·입고 확인·검수 = return.manage(물류·영업 부서장·직원 + 대표·시스템 관리자)
   "src/modules/shipping/actions.ts#createReturnAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass", "manager:sales": "pass", "staff:sales": "pass" }) },
   "src/modules/shipping/actions.ts#receiveReturnAction": { expect: row<ActionOutcome>({ anon: "→/login", office: "forbidden", floor: "forbidden", ceo: "pass", "manager:admin": "pass", "manager:logistics": "pass", "staff:logistics": "pass", "manager:sales": "pass", "staff:sales": "pass" }) },
@@ -465,6 +467,8 @@ export const ACTION_MATRIX: Record<string, ActionRule> = {
   "src/modules/finance/actions.ts#setReceiptPriceAction": { expect: FINANCE_EDIT },
   // 입고 단가 정정(2026-12-04) = finance.edit + view_amount
   "src/modules/finance/actions.ts#correctReceiptPriceAction": { expect: FINANCE_EDIT },
+  // 매출 취소(2026-12-04) = finance.edit + view_amount
+  "src/modules/finance/actions.ts#cancelSaleAction": { expect: FINANCE_EDIT },
   // M11 월 손익의 기타비용 입력·삭제 = finance.edit
   "src/modules/reports/actions.ts#savePeriodCostAction": { expect: FINANCE_EDIT },
   "src/modules/reports/actions.ts#deletePeriodCostAction": { expect: FINANCE_EDIT },

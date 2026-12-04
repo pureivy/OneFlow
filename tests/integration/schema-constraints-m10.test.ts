@@ -55,7 +55,7 @@ beforeEach(async () => {
 
 describe("enum 값 목록", () => {
   it("스키마 파일의 as const 배열이 CHECK 와 같은 값을 내보낸다", () => {
-    expect([...SALES_INVOICE_KINDS]).toEqual(["sale", "return"]);
+    expect([...SALES_INVOICE_KINDS]).toEqual(["sale", "return", "cancel"]);
     expect([...PURCHASE_ORDER_STATUSES]).toEqual(["open", "closed", "cancelled"]);
     expect([...PAYMENT_DIRECTIONS]).toEqual(["in", "out"]);
   });
@@ -77,7 +77,7 @@ describe("sales_invoice", () => {
     await run(sql`${base}, shipment_id) values ('SI-2612-0002', 1, '2026-12-09', 0, 0, 0, 0, 0, 0, 0, '[]', 2)`);
   });
 
-  it("유형과 원천 문서: sale 은 출고만, return 은 반품만 가리킨다(반품당 1건)", async () => {
+  it("유형과 원천 문서: sale·cancel 은 출고만, return 은 반품만 가리킨다(반품당 1건)", async () => {
     const zeros = sql`0, 0, 0, 0, 0, 0, 0, '[]'`;
     await rejects(sql`${base}) values ('SI-1', 1, '2026-12-05', ${zeros})`, /sales_invoice_source_check/);
     await rejects(sql`${base}, shipment_id, sales_return_id) values ('SI-1', 1, '2026-12-05', ${zeros}, 1, 1)`, /sales_invoice_source_check/);
@@ -90,6 +90,14 @@ describe("sales_invoice", () => {
 
     await run(sql`${base}, kind, sales_return_id) values ('SI-1', 1, '2026-12-10', -300000, -30000, -330000, -300000, -30000, -330000, -95000, '[]', 'return', 1)`);
     await rejects(sql`${base}, kind, sales_return_id) values ('SI-2', 1, '2026-12-10', ${zeros}, 'return', 1)`, /sales_invoice_return_uq/);
+
+    // 매출 취소(0017): 출고당 sale 1건 + cancel 1건, cancel 은 0 이하이고 반품을 가리키지 않는다
+    await rejects(sql`${base}, kind, sales_return_id) values ('SI-3', 1, '2026-12-10', ${zeros}, 'cancel', 1)`, /sales_invoice_source_check/);
+    await rejects(sql`${base}, kind, shipment_id) values ('SI-3', 1, '2026-12-10', 100, 10, 110, 100, 10, 110, 0, '[]', 'cancel', 1)`, /sales_invoice_sign_check/);
+    await run(sql`${base}, kind, shipment_id) values ('SI-3', 1, '2026-12-05', 300000, 30000, 330000, 300000, 30000, 330000, 95000, '[]', 'sale', 1)`);
+    await run(sql`${base}, kind, shipment_id) values ('SI-4', 1, '2026-12-10', -300000, -30000, -330000, -300000, -30000, -330000, -95000, '[]', 'cancel', 1)`);
+    await rejects(sql`${base}, kind, shipment_id) values ('SI-5', 1, '2026-12-10', ${zeros}, 'cancel', 1)`, /sales_invoice_cancel_uq/);
+    await rejects(sql`${base}, kind, shipment_id) values ('SI-5', 1, '2026-12-10', ${zeros}, 'sale', 1)`, /sales_invoice_shipment_uq/);
   });
 
   it("합계 = 공급가 + 부가세(문서 통화·원화 모두), 부호는 sale ≥ 0 · return ≤ 0", async () => {

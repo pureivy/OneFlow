@@ -14,7 +14,8 @@ import { dec, formatAmount, formatQty } from "@/lib/decimal";
 import { buildPageHref } from "@/lib/paging";
 import { ActionForm, ActionSubmit } from "@/modules/master/components/action-form";
 import { PanelSection } from "@/modules/master/components/master-parts";
-import { cancelShipmentAction, createReturnAction, createShipmentAction, inspectReturnAction, reallocateShipmentAction, receiveReturnAction, saveShipmentInfoAction } from "../actions";
+import { cancelSaleAction } from "@/modules/finance/actions";
+import { cancelShipmentAction, createReturnAction, createShipmentAction, inspectReturnAction, officeConfirmShipmentAction, reallocateShipmentAction, receiveReturnAction, saveShipmentInfoAction } from "../actions";
 import {
   CARRIERS,
   DELIVERY_METHOD_LABELS,
@@ -44,6 +45,7 @@ function StatusBadges({ s }: { s: ShipmentView }) {
     <span className="flex flex-wrap items-center gap-1">
       <Badge tone={SHIPMENT_STATUS_TONES[s.status]} data-testid="shipment-status">{SHIPMENT_STATUS_LABELS[s.status]}</Badge>
       {s.isPartial ? <Badge tone="warning" data-testid="shipment-partial">부분출고</Badge> : null}
+      {s.officeConfirmReason ? <Badge tone="neutral" data-testid="shipment-office-confirmed" title={s.officeConfirmReason}>사무 확정</Badge> : null}
       {s.overdue ? <Badge tone="danger" data-testid="shipment-overdue">예정일 지남</Badge> : null}
       {s.status === "confirmed" ? <Badge tone={DELIVERY_STATUS_TONES[s.deliveryStatus]}>{DELIVERY_STATUS_LABELS[s.deliveryStatus]}</Badge> : null}
       {s.deliveryLate ? <Badge tone="danger" data-testid="shipment-delivery-late">배송 확인 필요</Badge> : null}
@@ -249,6 +251,7 @@ function ReturnForm({ shipment, requestId, onDone }: { shipment: ShipmentView; r
 function Detail({
   s,
   canPlan,
+  canCancelSale,
   canReturn,
   canViewAmount,
   today,
@@ -258,6 +261,8 @@ function Detail({
 }: {
   s: ShipmentView;
   canPlan: boolean;
+  /** 매출 취소(finance.edit, 2026-12-04) */
+  canCancelSale: boolean;
   canReturn: boolean;
   canViewAmount: boolean;
   today: string;
@@ -402,10 +407,51 @@ function Detail({
         </PanelSection>
       ) : null}
 
-      {canPlan && confirmed && s.kind === "normal" ? (
+      {canPlan && !canCancelSale && confirmed && s.kind === "normal" ? (
         <p className="rounded-md bg-subtle px-3 py-2 text-sm text-muted" data-testid="shipment-cancel-blocked">
-          확정한 발주 출고는 매출이 만들어져 취소할 수 없습니다. 잘못 나간 것은 위의 반품·교환 접수로 처리해 주세요(재입고하면 재고와 매출이 함께 되돌아갑니다).
+          확정한 발주 출고는 매출이 만들어져 여기서 취소할 수 없습니다. 물건이 돌아왔으면 위의 반품·교환 접수로, 단가·수량을 잘못 넣은 것이면 관리 부서(재무)에 &quot;매출 취소&quot;를 요청해 주세요.
         </p>
+      ) : null}
+
+      {canCancelSale && confirmed && s.kind === "normal" && s.returnCount === 0 ? (
+        <PanelSection
+          title="매출 취소"
+          description="출고 확정과 매출을 함께 되돌립니다. 나간 수량은 원래 LOT 으로 돌아오고, 매출은 오늘 날짜의 취소 행으로 상쇄되며, 발주가 다시 열립니다. 맞는 내용(발주 단가 등)으로 고친 뒤 새 출고계획을 만들어 사무 확정합니다."
+        >
+          <ActionForm action={cancelSaleAction} onSuccess={onChanged}>
+            {(errors) => (
+              <>
+                <input type="hidden" name="shipmentId" value={s.id} />
+                <Field label="취소 사유" htmlFor="sale-cancel-reason" required error={errors?.reason}>
+                  <Input id="sale-cancel-reason" name="reason" maxLength={200} />
+                </Field>
+                <ActionSubmit variant="danger" pendingText="취소 중…" data-testid="sale-cancel-submit">매출 취소</ActionSubmit>
+              </>
+            )}
+          </ActionForm>
+        </PanelSection>
+      ) : null}
+
+      {canPlan && open ? (
+        <PanelSection
+          title="사무 PC 확정"
+          description="LOT 을 찍지 않고 잡아 둔 할당대로 확정합니다(재고 차감·거래명세서·매출이 함께 만들어집니다). 물건이 이미 나갔거나 패드를 쓸 수 없을 때만 쓰고, 사유가 출고에 남습니다."
+        >
+          <ActionForm action={officeConfirmShipmentAction} onSuccess={onChanged}>
+            {(errors) => (
+              <>
+                <input type="hidden" name="shipmentId" value={s.id} />
+                <Field label="사유" htmlFor="office-confirm-reason" required error={errors?.reason}>
+                  <Input id="office-confirm-reason" name="reason" maxLength={200} />
+                </Field>
+                <label className="flex items-center gap-2 text-sm text-ink">
+                  <input type="checkbox" name="partial" value="on" /> 할당이 계획보다 적으면 부분출고로 확정
+                </label>
+                <ActionSubmit pendingText="확정 중…" data-testid="office-confirm-submit">사무 확정</ActionSubmit>
+              </>
+            )}
+          </ActionForm>
+        </PanelSection>
       ) : null}
 
       {canPlan && s.status !== "cancelled" && !(confirmed && s.kind === "normal") ? (
@@ -544,6 +590,7 @@ export function ShipmentBoard({
   requestIds: initialRequestIds,
   listParams = {},
   listPage = 1,
+  canCancelSale = false,
 }: {
   tab: ShipTab;
   shipments: ShipmentView[];
@@ -564,6 +611,8 @@ export function ShipmentBoard({
   /** 지금 탭의 목록 조건(출고 완료 탭의 기간·거래처)과 쪽. 패널을 열고 닫아도 목록이 그대로 있게 주소에 함께 싣는다 */
   listParams?: Record<string, string | null>;
   listPage?: number;
+  /** 매출 취소(finance.edit + view_amount, 2026-12-04) */
+  canCancelSale?: boolean;
 }) {
   const router = useRouter();
   const [create, setCreate] = React.useState<CreateState>(null);
@@ -634,6 +683,7 @@ export function ShipmentBoard({
             key={`${opened.id}-${opened.status}`}
             s={opened}
             canPlan={canPlan}
+            canCancelSale={canCancelSale}
             canReturn={canReturn}
             canViewAmount={canViewAmount}
             today={today}

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DELIVERY_METHODS, DELIVERY_STATUSES, RETURN_DISPOSITIONS, SALES_RETURN_KINDS, SHIPMENT_KINDS } from "@/db/schema";
 import { isDateString } from "@/lib/dates";
+import { checkbox } from "@/modules/master/validators";
 import { MAX_SHIPMENT_LINES } from "./labels";
 
 /** 출고 폼 검증(서버 전용 import 없음). 수량은 문자열로 받아 service 가 검사한다. */
@@ -92,3 +93,6 @@ export const floorPickSchema = z.object({
 });
 export const floorResetPickSchema = z.object({ requestId, shipmentId: requiredId("출고를 찾을 수 없습니다."), pickId: requiredId("스캔 기록을 찾을 수 없습니다.") });
 export const floorConfirmSchema = z.object({ requestId, shipmentId: requiredId("출고를 찾을 수 없습니다."), partial: z.preprocess((v) => v === "true" || v === true, z.boolean()) });
+
+/** 사무 PC 출고 확정(2026-12-04): 사유 필수, 할당이 계획보다 적으면 부분출고 표시 */
+export const officeConfirmSchema = z.object({ shipmentId: requiredId("출고를 찾을 수 없습니다."), reason: reasonText, partial: checkbox });

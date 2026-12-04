@@ -1,0 +1,10 @@
+ALTER TABLE "sales_invoice" DROP CONSTRAINT "sales_invoice_kind_check";--> statement-breakpoint
+ALTER TABLE "sales_invoice" DROP CONSTRAINT "sales_invoice_source_check";--> statement-breakpoint
+ALTER TABLE "sales_invoice" DROP CONSTRAINT "sales_invoice_sign_check";--> statement-breakpoint
+DROP INDEX "sales_invoice_shipment_uq";--> statement-breakpoint
+ALTER TABLE "shipment" ADD COLUMN "office_confirm_reason" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "sales_invoice_cancel_uq" ON "sales_invoice" USING btree ("shipment_id") WHERE "sales_invoice"."kind" = 'cancel';--> statement-breakpoint
+CREATE UNIQUE INDEX "sales_invoice_shipment_uq" ON "sales_invoice" USING btree ("shipment_id") WHERE "sales_invoice"."kind" = 'sale';--> statement-breakpoint
+ALTER TABLE "sales_invoice" ADD CONSTRAINT "sales_invoice_kind_check" CHECK ("sales_invoice"."kind" in ('sale','return','cancel'));--> statement-breakpoint
+ALTER TABLE "sales_invoice" ADD CONSTRAINT "sales_invoice_source_check" CHECK (("sales_invoice"."kind" in ('sale','cancel') and "sales_invoice"."shipment_id" is not null and "sales_invoice"."sales_return_id" is null) or ("sales_invoice"."kind" = 'return' and "sales_invoice"."sales_return_id" is not null and "sales_invoice"."shipment_id" is null));--> statement-breakpoint
+ALTER TABLE "sales_invoice" ADD CONSTRAINT "sales_invoice_sign_check" CHECK (("sales_invoice"."kind" = 'sale' and "sales_invoice"."supply_amount" >= 0 and "sales_invoice"."vat_amount" >= 0 and "sales_invoice"."supply_amount_krw" >= 0 and "sales_invoice"."vat_amount_krw" >= 0 and "sales_invoice"."cost_amount" >= 0) or ("sales_invoice"."kind" in ('return','cancel') and "sales_invoice"."supply_amount" <= 0 and "sales_invoice"."vat_amount" <= 0 and "sales_invoice"."supply_amount_krw" <= 0 and "sales_invoice"."vat_amount_krw" <= 0 and "sales_invoice"."cost_amount" <= 0));

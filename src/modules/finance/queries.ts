@@ -451,7 +451,7 @@ export async function getPartnerBalances(asOf: string, options: AmountOptions, d
   };
 }
 
-export type LedgerEntryKind = "sale" | "return" | "receipt_in" | "purchase" | "payment_out";
+export type LedgerEntryKind = "sale" | "return" | "cancel" | "receipt_in" | "purchase" | "payment_out";
 export type PartnerLedgerEntry = {
   key: string;
   date: string;
@@ -488,7 +488,7 @@ export async function getPartnerLedger(partnerId: number, asOf: string, options:
   const payments = await db.select({ id: payment.id, date: payment.paidOn, direction: payment.direction, method: payment.method, note: payment.note, amount: payment.amount }).from(payment).where(and(eq(payment.partnerId, partnerId), lte(payment.paidOn, asOf)));
   type Raw = Omit<PartnerLedgerEntry, "receivable" | "payable"> & { order: number; id: number };
   const raw: Raw[] = [
-    ...sales.map((s): Raw => ({ key: `s${s.id}`, id: s.id, order: 0, date: s.date, kind: s.kind === "sale" ? "sale" : "return", ref: s.ref, note: s.note, receivableDelta: s.total, payableDelta: null })),
+    ...sales.map((s): Raw => ({ key: `s${s.id}`, id: s.id, order: 0, date: s.date, kind: s.kind, ref: s.ref, note: s.note, receivableDelta: s.total, payableDelta: null })),
     ...purchases.map((p): Raw => ({ key: `p${p.id}`, id: p.id, order: 1, date: p.date, kind: "purchase", ref: p.ref, note: p.kind === "reversal" ? `${p.itemName} (되돌림)` : p.itemName, receivableDelta: null, payableDelta: p.total })),
     ...payments.map((p): Raw =>
       p.direction === "in"
@@ -591,7 +591,7 @@ export async function getFinanceSummary(asOf: string, options: AmountOptions, db
   return {
     salesToday: toAmount(total(invoices.filter((r) => r.recognizedOn === asOf))),
     salesMonth: toAmount(total(invoices)),
-    salesMonthCount: invoices.filter((r) => r.kind === "sale").length,
+    salesMonthCount: invoices.filter((r) => r.kind === "sale").length - invoices.filter((r) => r.kind === "cancel").length,
     receivable: balances.receivable,
     payable: balances.payable,
     byPartner: [...partners.entries()].filter(([, g]) => g.amount.gt(0)).sort((a, b) => b[1].amount.cmp(a[1].amount) || a[0] - b[0]).slice(0, 5).map(([partnerId, g]) => ({ partnerId, name: g.name, amountKrw: toAmount(g.amount) })),

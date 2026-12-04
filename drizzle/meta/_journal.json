@@ -120,6 +120,13 @@
       "when": 1796342639751,
       "tag": "0016_purchase_receipt_cancel",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796343083290,
+      "tag": "0017_sales_cancel_office_confirm",
+      "breakpoints": true
     }
   ]
 }

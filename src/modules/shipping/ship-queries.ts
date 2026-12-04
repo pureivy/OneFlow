@@ -91,6 +91,8 @@ export type ShipmentView = {
   deliveryStatus: DeliveryStatus;
   deliveredOn: string | null;
   isPartial: boolean;
+  /** 사무 PC 확정(2026-12-04)의 사유. 패드에서 찍어 확정한 출고는 null */
+  officeConfirmReason: string | null;
   /** 출고 확정일(서울) */
   confirmedOn: string | null;
   /** 출고 누락: 미확정인데 예정일이 지났다 */
@@ -230,6 +232,7 @@ export async function listShipments(filter: ShipmentFilter, asOf: string, option
       deliveryStatus: s.deliveryStatus,
       deliveredOn: s.deliveredOn,
       isPartial: s.isPartial,
+      officeConfirmReason: s.officeConfirmReason,
       confirmedOn,
       overdue: open && s.plannedOn < asOf,
       deliveryLate: s.status === "confirmed" && s.deliveryStatus !== "delivered" && confirmedOn !== null && addDays(confirmedOn, alertDays) < asOf,

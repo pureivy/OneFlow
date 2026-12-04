@@ -48,3 +48,4 @@
 
 - **0016(2026-12-04, 입고 취소·단가 정정)**: `purchase_receipt.cancelled_at`·`cancelled_by`·`cancel_reason`(시각과 사유는 함께). `purchase_invoice.kind`(`purchase`|`reversal`), `reverses_id`(자기 참조, 유니크), `unit_price`(그 매입의 단가, 기존 행은 입고 단가로 채움). 입고당 유니크(`purchase_invoice_purchase_receipt_id_unique`)를 풀고 인덱스로 바꿨다. 금액 CHECK: purchase 는 `reverses_id` 없음·≥ 0, reversal 은 `reverses_id` 필수·≤ 0.
 - **0015(2026-12-04, 생산 실적 취소)**: `production_result.cancelled_at`·`cancelled_by`·`cancel_reason`.
+- **0017(2026-12-04, 매출 취소·사무 확정)**: `sales_invoice.kind`에 `cancel`(출고 id 필수, 금액 ≤ 0). 유니크를 출고당 sale 1건(`sales_invoice_shipment_uq`) + cancel 1건(`sales_invoice_cancel_uq`)으로. `shipment.office_confirm_reason`.

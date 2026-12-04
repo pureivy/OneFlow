@@ -293,7 +293,7 @@ test("패드 스캔 출고: 다른 품목 차단 → 오래된 LOT 경고 → �
     await page.getByTestId("return-submit").click();
     await expect(page.getByTestId("shipment-detail").getByTestId("shipment-pick").filter({ hasText: older.lot_no })).toContainText("반품 1");
     // 확정한 발주 출고는 매출이 만들어져 취소할 수 없다(M10). 취소 폼 대신 안내가 나온다.
-    await expect(page.getByTestId("shipment-cancel-blocked")).toContainText("매출이 만들어져 취소할 수 없습니다");
+    await expect(page.getByTestId("shipment-cancel-blocked")).toContainText("매출이 만들어져 여기서 취소할 수 없습니다");
     await expect(page.getByTestId("shipment-cancel-submit")).toHaveCount(0);
 
     await page.goto("/shipments?tab=returns");
